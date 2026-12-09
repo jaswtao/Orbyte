@@ -25,6 +25,8 @@ mod terminal;
 mod layout;
 mod migration;
 mod remote;
+mod worktree;
+pub use worktree::WorktreeRemoval;
 pub use remote::{
     parse_connection, KnownHost, KnownHostRecord, RemoteConnectionTab, RemoteProject, RemoteTerminalConfig, RemoteWorkspaceRecord, SshConnection,
     ProjectTerminal, RemoteContext, RemoteProjectWorkspace,

@@ -65,7 +65,7 @@ let swallowClick = false
 const contextMenu = ref<{ kind: 'group' | 'project'; id: string; x: number; y: number } | null>(null)
 const menuOptions = computed(() => {
   const options = buildMenuOptions(contextMenu.value, store.projects, store.settings, store.busy || !store.ready)
-  if (contextMenu.value?.kind === 'project' && git.available) options.push({ key: 'worktree', label: 'Worktree…', disabled: store.busy || !store.ready || !git.statuses.get(contextMenu.value.id)?.isRepo })
+  if (contextMenu.value?.kind === 'project' && git.available) options.push({ key: 'worktree', label: 'Worktree…', disabled: store.busy || !store.ready })
   return options
 })
 function openMenu(event: MouseEvent, kind: 'group' | 'project', id: string) {

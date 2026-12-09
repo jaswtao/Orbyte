@@ -640,6 +640,63 @@ button:focus-visible, select:focus-visible {
   margin-top: 20px;
 }
 
+.worktree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.worktree-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.worktree-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.worktree-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.worktree-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--selection);
+  color: var(--accent);
+}
+
+.worktree-path,
+.worktree-remove-path {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.worktree-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.worktree-force-option {
+  margin: 12px 0;
+}
+
 .workspace-notifications.n-notification-container.n-notification-container--top-right {
   top: 52px;
   max-width: calc(100vw - 24px);

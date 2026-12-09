@@ -1,4 +1,4 @@
-/** Compares parsed terminal text while ignoring cursor, styles, identical repaints, and small status refreshes on the alternate screen. Author: jaswtao · Date: 2026-10-15 */
+/** Compares parsed terminal text while ignoring cursor, styles, identical repaints, and agent interface text. Author: jaswtao · Date: 2026-10-15 */
 import type { IBuffer, IMarker, Terminal } from '@xterm/xterm'
 
 interface PromptRegion {
@@ -109,6 +109,7 @@ export class ContentActivity {
   /** Yield between rows so history comparison shares the terminal parsing budget. */
   *scan(buffer: Pick<IBuffer, 'length' | 'getLine' | 'type'>): Generator<void, boolean> {
     const lines: string[] = []
+    let afterCodexHeading = false
     this.prompts = this.prompts.filter((prompt) => !prompt.marker.isDisposed)
     const prompts = new Map(this.prompts.map((prompt) => [prompt.marker.line, prompt]))
     for (let index = 0; index < buffer.length; index++) {
@@ -129,122 +130,73 @@ export class ContentActivity {
         text = prompt.prefix + (prompt.end === null ? '' : text.slice(prompt.end))
         if (!text) continue
       }
-      lines.push(text)
-    }
-    const parts: string[] = []
-    let trimBlankAfterStatus = false
-    const emitStatus = (status: string) => {
-      // Collapse blank padding rows directly adjacent to the status bar so warning/footer redraws do not shift line counts.
-      while (parts.length > 0 && parts[parts.length - 1] === '\n') parts.pop()
-      parts.push(status + '\n')
-      trimBlankAfterStatus = true
-    }
-    for (let i = 0; i < lines.length; i++) {
-      if (STATUS_WARNING_RE.test(lines[i])) continue
-      const line = lines[i].replace(INLINE_STATUS_WARNING_RE, '')
-      const single = normalizeStatusBar(line)
-      if (single !== null) {
-        emitStatus(single)
+      const isCodexDirectory = afterCodexHeading && CODEX_DIRECTORY_RE.test(text)
+      afterCodexHeading = CODEX_HEADING_RE.test(text)
+      if (afterCodexHeading || isCodexDirectory) continue
+      if (CODEX_QUOTA_NOTICE_RE.test(text)) {
+        // Codex inserts a blank row before each notice in the conversation area.
+        if (lines.at(-1) === '') lines.pop()
         continue
       }
-      if (i + 1 < lines.length) {
-        const next = lines[i + 1]
-        if (next && !STATUS_WARNING_RE.test(next) && normalizeStatusBar(next) === null) {
-          const pair = normalizeStatusBar(joinWrappedStatusLines(line, next))
-          if (pair !== null) {
-            emitStatus(pair)
-            i++
-            continue
-          }
-        }
-      }
-      if (line === '' && trimBlankAfterStatus) continue
-      trimBlankAfterStatus = false
-      parts.push(line + '\n')
+      lines.push(text)
     }
-    // 还原软换行，忽略终端为视口预留的空行，避免尺寸调整产生提示。
-    const current = parts.join('').replace(/\n+$/, '')
-    // Compare with the last read screen so in-place quota or cursor updates do not accumulate unread; letter changes still count as new content.
-    if (buffer.type === 'alternate' && current !== this.lastRead && isMinorAlternateRefresh(this.lastRead, current)) {
-      this.previous = this.lastRead
-      return false
-    }
+    const current = lines.slice(0, bodyEnd(lines)).join('\n')
     const changed = current !== this.previous
     this.previous = current
     return changed
   }
 }
 
-const STATUS_WARNING_RE = /^\s*(?:⚠\uFE0F?\s*)?\d+ warnings?\s*·\s*f2 to view\s*$/iu
+const CODEX_HEADING_RE = /^\s*>_\s+OpenAI Codex \(v[\w.+-]+\)\s*$/u
+const CODEX_DIRECTORY_RE = /^\s+(?:~[\\/]|[A-Z]:[\\/]|\/|\\\\)\S/iu
+const CODEX_EMPTY_COMPOSER_RE = /^›\s*Ask Codex to do anything$/u
+const CODEX_QUOTA_NOTICE_RE = /^\s*⚠[\uFE0E\uFE0F]?\s*Heads up, you have less than \d+(?:\.\d+)?% of your (?:5h|weekly) limit left\. Run \/status for a breakdown\.\s*$/iu
+const CODEX_QUOTA_BANNER_RE = /^⚠[\uFE0E\uFE0F]?\s*(?:5h|weekly) limit:\s*\d+(?:\.\d+)?% left\s*·\s*resets at \S.*?\s*·\s*\/status$/iu
+const STATUS_WARNING_RE = /^\s*(?:⚠[\uFE0E\uFE0F]?\s*)?\d+ warnings?\s*·\s*f2 to view\s*$/iu
 // The Codex footer can place the warning count to the right of any shortcut hint.
-const INLINE_STATUS_WARNING_RE = /(?:\s{2,}(?:⚠\uFE0F?\s*)?|\s*⚠\uFE0F?\s*)\d+ warnings?\s*·\s*f2 to view\s*$/iu
-const STATUS_BAR_RE =
-  /^((?:.*\S\s+·\s+)?|\s*)Context\s+\d+(?:\.\d+)?% used\s*·\s*5h\s+\d+(?:\.\d+)?% left\s*·\s*weekly\s+\d+(?:\.\d+)?% left\s*$/iu
+const INLINE_STATUS_WARNING_RE = /(?:\s{2,}(?:⚠[\uFE0E\uFE0F]?\s*)?|\s*⚠[\uFE0E\uFE0F]?\s*)\d+ warnings?\s*·\s*f2 to view\s*$/iu
+const FOOTER_WARNING_RE = /^⚠[\uFE0E\uFE0F]?\s+.*\b(?:rate limit|usage limit|quota|(?:5h|weekly|context)\s+limit)\b/iu
+const SHORTCUT_HINT_RE = /^(?:← for agents|\? for shortcuts|esc to interrupt)$/iu
+const CONTEXT_USAGE_RE = /^context\s+\d+(?:\.\d+)?%\s+used$/iu
+const QUOTA_LIMIT_RE = /^(?:5h|weekly)\s+\d+(?:\.\d+)?%\s+left$/iu
+const QUOTA_RE = /^quota\s+\d+(?:\.\d+)?%$/iu
+const QUOTA_RESET_RE = /^resets\s+\S/iu
 
-/** Normalize complete CLI status formats without filtering warning or quota prose. */
-function normalizeStatusBar(text: string): string | null {
-  if (!STATUS_BAR_RE.test(text)) return null
-  return text.replace(STATUS_BAR_RE, '$1Context % used · 5h % left · weekly % left')
+function isQuotaField(field: string): boolean {
+  return QUOTA_LIMIT_RE.test(field) || QUOTA_RE.test(field)
 }
 
-function joinWrappedStatusLines(first: string, second: string): string {
-  const left = first.trimEnd()
-  const right = second.trimStart()
-  if (left.endsWith('·') || right.startsWith('·')) return `${left} ${right}`
-  if (/(?:% used|% left)$/i.test(left) || /^(?:Context|5h|weekly)\b/i.test(right)) return `${left} · ${right}`
-  return `${left} ${right}`
+function isFooterStatus(line: string): boolean {
+  if (STATUS_WARNING_RE.test(line) || CODEX_QUOTA_BANNER_RE.test(line)) return true
+  const status = line.replace(INLINE_STATUS_WARNING_RE, '').trim()
+  const fields = status.split(/\s*·\s*/u)
+  if (fields.every((field) => SHORTCUT_HINT_RE.test(field))) return true
+  const firstUsage = fields.findIndex((field) => CONTEXT_USAGE_RE.test(field) || isQuotaField(field))
+  return firstUsage !== -1 && (fields.length > 1 || isQuotaField(fields[0])) &&
+    fields.slice(firstUsage).every((field) => CONTEXT_USAGE_RE.test(field) || isQuotaField(field) || QUOTA_RESET_RE.test(field))
 }
 
-/** Character budget for in-place refreshes. A status line changing a number stays within it. */
-const MINOR_ALTERNATE_CHARS = 24
-
-/** Treat it as a status refresh only when the alternate screen keeps its line count and letters and only a few characters change in place. */
-function isMinorAlternateRefresh(baseline: string, current: string): boolean {
-  if (!baseline) return false
-  const before = baseline.split('\n')
-  const after = current.split('\n')
-  if (before.length !== after.length || before.length < 2) return false
-  let distance = 0
-  let stable = 0
-  for (let index = 0; index < before.length; index++) {
-    if (before[index] === after[index]) { stable++; continue }
-    // Letters carry content: "Working..." -> "Approve? (y/N)" must notify; digits, symbols, and spinner glyphs are status values.
-    if (lettersOnly(before[index]) !== lettersOnly(after[index])) return false
-    distance += editDistance(before[index], after[index], MINOR_ALTERNATE_CHARS - distance + 1)
-    if (distance > MINOR_ALTERNATE_CHARS) return false
-  }
-  return stable >= 1
-}
-
-function lettersOnly(text: string): string {
-  return text.replace(/[^\p{L}]/gu, '')
-}
-
-function editDistance(left: string, right: string, cap: number): number {
-  let start = 0
-  while (start < left.length && start < right.length && left.charCodeAt(start) === right.charCodeAt(start)) start++
-  let leftEnd = left.length
-  let rightEnd = right.length
-  while (leftEnd > start && rightEnd > start && left.charCodeAt(leftEnd - 1) === right.charCodeAt(rightEnd - 1)) {
-    leftEnd--
-    rightEnd--
-  }
-  left = left.slice(start, leftEnd)
-  right = right.slice(start, rightEnd)
-  if (Math.abs(left.length - right.length) >= cap || left.length > 400 || right.length > 400) return cap
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
-  for (let i = 1; i <= left.length; i++) {
-    const next = [i]
-    let best = i
-    const code = left.charCodeAt(i - 1)
-    for (let j = 1; j <= right.length; j++) {
-      const cost = code === right.charCodeAt(j - 1) ? 0 : 1
-      const value = Math.min(previous[j] + 1, next[j - 1] + 1, previous[j - 1] + cost)
-      next[j] = value
-      if (value < best) best = value
+/** Walk back from the viewport padding so status-like text inside a reply remains visible to the comparison. */
+function bodyEnd(lines: string[]): number {
+  let end = lines.length
+  while (end > 0) {
+    const line = lines[end - 1].trim()
+    if (!line || CODEX_EMPTY_COMPOSER_RE.test(line) || isFooterStatus(line)) {
+      end--
+      continue
     }
-    if (best >= cap) return cap
-    previous = next
+    const below = lines[end]?.trim() ?? ''
+    // Some clients break the context and quota fields onto separate terminal rows.
+    if (CONTEXT_USAGE_RE.test(line) && isQuotaField(below.split(/\s*·\s*/u).find(Boolean) ?? '')) {
+      end--
+      continue
+    }
+    const above = lines[end - 2]?.trim() ?? ''
+    if (FOOTER_WARNING_RE.test(line) && (isFooterStatus(above) || isFooterStatus(below))) {
+      end--
+      continue
+    }
+    break
   }
-  return previous[right.length]
+  return end
 }

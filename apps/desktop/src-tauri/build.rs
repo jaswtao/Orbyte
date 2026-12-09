@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "git_status",
     "git_worktree_list",
     "git_worktree_add",
+    "git_worktree_remove",
     "list_available_shells",
     "create_terminal",
     "start_terminal",

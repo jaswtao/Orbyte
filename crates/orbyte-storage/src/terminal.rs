@@ -28,6 +28,18 @@ impl Database {
         Ok(rows.iter().map(config).collect())
     }
 
+    pub async fn project_terminal_config_ids(&self, project_ids: &[&str]) -> Result<Vec<String>> {
+        let ids = serde_json::to_string(project_ids).map_err(|e| e.to_string())?;
+        sqlx::query_scalar(
+            "SELECT c.id FROM t_terminal_config c JOIN t_workspace w ON w.id = c.workspace_id
+             WHERE w.project_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)
+    }
+
     pub async fn workspaces_of_configs(&self, config_ids: &[String]) -> Result<Vec<String>> {
         let ids = serde_json::to_string(config_ids).map_err(|e| e.to_string())?;
         sqlx::query_scalar("SELECT DISTINCT workspace_id FROM t_terminal_config WHERE id IN (SELECT value FROM json_each(?))")

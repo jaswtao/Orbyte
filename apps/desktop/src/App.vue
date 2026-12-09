@@ -168,6 +168,7 @@ function editProject(project?: Project, groupId?: string) { duplicatingProject.v
 function duplicateProject(project: Project) { editingProject.value = null; duplicatingProject.value = project; projectDialog.value = true }
 function editGroup(group?: ProjectGroup) { editingGroup.value = group ?? null; groupDialog.value = true }
 function confirmProjectChange(id: string) { return deck.value?.confirmProjectChange(id) ?? Promise.resolve(true) }
+function confirmWorktreeProjectRemoval(id: string, force: boolean) { return deck.value?.confirmProjectChange(id, { keepDrafts: true, allowSave: !force }) ?? Promise.resolve(true) }
 async function workspaceShortcut(event: KeyboardEvent) {
   if (renamingProject.value || projectDialog.value || groupDialog.value || deleting.value || settingsDialog.value || closeDialog.value || worktreeDialog.value || recoveryDialog.value) return
   const command = matchShortcut(event, store.settings?.shortcuts, ['project'])
@@ -351,7 +352,7 @@ onBeforeUnmount(() => { disposed = true; cleanupResize?.(); unlistenClose?.(); d
         </main>
       </div>
       <SettingsDialog v-model:show="settingsDialog" />
-      <WorktreeDialog v-model:show="worktreeDialog" :project="worktreeProject" />
+      <WorktreeDialog v-model:show="worktreeDialog" :project="worktreeProject" :confirm-project-removal="confirmWorktreeProjectRemoval" />
       <ProjectDialog v-model:show="projectDialog" :project="editingProject" :duplicate-source="duplicatingProject" :default-group-id="defaultGroupId" :confirm-project-change="confirmProjectChange" />
       <ProjectRenameDialog v-model:project="renamingProject" />
       <GroupDialog v-model:show="groupDialog" :group="editingGroup" />

@@ -23,7 +23,7 @@ onBeforeUnmount(() => clearInterval(sessionTimer))
 const editors = new EditorRegistry((message) => emit('error', message), () => props.settings, () => props.shortcutsBlocked || !!discard.value, (id) => props.projects.find((p) => p.id === id)?.path ?? '')
 const views = shallowReactive(new Map<string, InstanceType<typeof WorkspaceView>>())
 const mutationBusy = computed(() => !props.activeId || !views.has(props.activeId) || views.get(props.activeId)?.busy || Array.from(editors.entries.values()).some((entry) => entry.projectId === props.activeId && entry.busy))
-const discard = ref<{ projectId: string; resolve: (proceed: boolean) => void } | null>(null)
+const discard = ref<{ projectId: string; keepDrafts: boolean; allowSave: boolean; resolve: (proceed: boolean) => void } | null>(null)
 const pendingDraft = ref<EditorDraft | null>(null)
 const recovery = ref<InstanceType<typeof DraftRecovery>>()
 function openDraft(draft: EditorDraft) { pendingDraft.value = draft; visited.add(draft.projectId); emit('activate', draft.projectId) }
@@ -37,14 +37,14 @@ function focusTerminal() { if (props.activeId) views.get(props.activeId)?.focusT
 function renameActiveTab(): boolean { return !props.shortcutsBlocked && !discard.value && !!props.activeId && (views.get(props.activeId)?.renameActiveTab() ?? false) }
 function openFile(path: string) { if (props.activeId) void views.get(props.activeId)?.openFile(path) }
 function renamed(from: string, to: string) { if (props.activeId) void views.get(props.activeId)?.renamed(from, to) }
-function confirmProjectChange(projectId: string) {
+function confirmProjectChange(projectId: string, { keepDrafts = false, allowSave = true } = {}) {
   if (!Array.from(editors.entries.values()).some((e) => e.projectId === projectId && e.document.dirty)) return Promise.resolve(true)
-  return new Promise<boolean>((resolve) => { discard.value = { projectId, resolve } })
+  return new Promise<boolean>((resolve) => { discard.value = { projectId, keepDrafts, allowSave, resolve } })
 }
 const discardSaving = ref(false)
 async function resolveDiscard(save: boolean, proceed: boolean) {
   const pending = discard.value
-  if (!pending || discardSaving.value) return
+  if (!pending || discardSaving.value || (save && !pending.allowSave)) return
   if (save) {
     discardSaving.value = true
     try {
@@ -55,7 +55,17 @@ async function resolveDiscard(save: boolean, proceed: boolean) {
     } finally { discardSaving.value = false }
   }
   if (!save && proceed) {
-    try { await editors.discardAll(pending.projectId) } catch (reason) { emit('error', String(reason)); return }
+    discardSaving.value = true
+    try {
+      if (pending.keepDrafts) {
+        // Finish pending writes before removal. The project transaction deletes the drafts after Git succeeds.
+        const entries = Array.from(editors.entries.values()).filter((entry) => entry.projectId === pending.projectId)
+        await Promise.allSettled(entries.map((entry) => entry.draftSync?.flush()))
+      } else {
+        await editors.discardAll(pending.projectId)
+      }
+    } catch (reason) { emit('error', String(reason)); return }
+    finally { discardSaving.value = false }
   }
   discard.value = null; pending.resolve(proceed)
 }
@@ -94,6 +104,6 @@ onMounted(async () => {
   <div class="workspace-deck">
     <WorkspaceView v-for="project in retained" :key="`${project.id}:${project.path}`" :ref="(view) => { if (view) views.set(project.id, view as InstanceType<typeof WorkspaceView>); else views.delete(project.id) }" :tabs-target="tabsTarget" :project="project" :settings="settings" :active="activeId === project.id" :registry="registry" :editors="editors" :shortcuts-blocked="shortcutsBlocked || !!discard" @recover-drafts="recovery?.open()" @activity="(id, state) => emit('activity', id, state)" @error="emit('error', $event)" @files-changed="(id, change) => emit('filesChanged', id, change)" />
     <DraftRecovery ref="recovery" :projects="projects" :editors="editors" @visibility="emit('recoveryVisibility', $event)" @open="openDraft" @error="emit('error', $event)" />
-    <NModal :show="!!discard" preset="card" :title="t('workspace.unsavedTitle')" class="form-modal" @update:show="(show) => { if (!show) resolveDiscard(false, false) }"><p>{{ t('workspace.unsavedBody') }}</p><div class="dialog-actions"><NButton :disabled="discardSaving" @click="resolveDiscard(false, false)">{{ t('common.cancel') }}</NButton><NButton :loading="discardSaving" @click="resolveDiscard(true, true)">{{ t('workspace.saveAllContinue') }}</NButton><NButton type="error" :disabled="discardSaving" @click="resolveDiscard(false, true)">{{ t('workspace.discardContinue') }}</NButton></div></NModal>
+    <NModal :show="!!discard" preset="card" :title="t('workspace.unsavedTitle')" class="form-modal" @update:show="(show) => { if (!show) resolveDiscard(false, false) }"><p>{{ t(discard?.allowSave === false ? 'workspace.unsavedDeleteBody' : 'workspace.unsavedBody') }}</p><div class="dialog-actions"><NButton :disabled="discardSaving" @click="resolveDiscard(false, false)">{{ t('common.cancel') }}</NButton><NButton v-if="discard?.allowSave !== false" :loading="discardSaving" @click="resolveDiscard(true, true)">{{ t('workspace.saveAllContinue') }}</NButton><NButton type="error" :disabled="discardSaving" @click="resolveDiscard(false, true)">{{ t('workspace.discardContinue') }}</NButton></div></NModal>
   </div>
 </template>

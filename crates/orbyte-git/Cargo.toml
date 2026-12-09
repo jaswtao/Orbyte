@@ -12,5 +12,8 @@ publish = false
 serde.workspace = true
 orbyte-platform.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 tempfile = "3"

@@ -259,11 +259,13 @@ export class EditorRegistry {
     if (!entry) return
     const sync = entry.draftSync
     if (sync) {
-      const key = `${entry.projectId}:${entry.path.toLowerCase()}`
-      const pending = sync.flush().catch(() => {}).finally(() => {
-        if (this.closingDrafts.get(key) === pending) this.closingDrafts.delete(key)
-      })
-      this.closingDrafts.set(key, pending)
+      if (this.projectRoot(entry.projectId)) {
+        const key = `${entry.projectId}:${entry.path.toLowerCase()}`
+        const pending = sync.flush().catch(() => {}).finally(() => {
+          if (this.closingDrafts.get(key) === pending) this.closingDrafts.delete(key)
+        })
+        this.closingDrafts.set(key, pending)
+      }
       sync.dispose()
     }
     this.entries.delete(id); entry.view.destroy(); this.report()

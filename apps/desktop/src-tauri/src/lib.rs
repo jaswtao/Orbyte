@@ -143,6 +143,9 @@ pub fn run() {
                 Err(error) => log::error!("database_init_failed error={error}"),
             }
             if let Ok(db) = &database {
+                if let Err(error) = tauri::async_runtime::block_on(commands::git::recover_worktree_removals(db)) {
+                    log::warn!("worktree_removal_recovery_failed error={error}");
+                }
                 commands::remote::attach_host_store(&app.state::<AppState>().ssh, db.clone());
             }
             app.manage(StorageState(database));
@@ -197,6 +200,7 @@ pub fn run() {
             commands::git::git_status,
             commands::git::git_worktree_list,
             commands::git::git_worktree_add,
+            commands::git::git_worktree_remove,
             resolve_close_request,
             commands::drafts::list_editor_drafts,
             commands::drafts::put_editor_draft,

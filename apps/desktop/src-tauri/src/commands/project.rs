@@ -10,13 +10,16 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tauri::State;
 
-async fn remove_project_sessions(
+pub(super) async fn remove_project_sessions(
     state: &AppState,
     db: &Database,
-    project_id: &str,
+    project_ids: &[&str],
 ) -> CmdResult<()> {
-    let configs = db.list_project_terminal_configs(project_id).await?;
-    let config_ids: std::collections::HashSet<_> = configs.iter().map(|c| c.id.as_str()).collect();
+    if project_ids.is_empty() {
+        return Ok(());
+    }
+    let configs = db.project_terminal_config_ids(project_ids).await?;
+    let config_ids: std::collections::HashSet<_> = configs.iter().map(String::as_str).collect();
     let ids: Vec<_> = state
         .terminals
         .list()
@@ -72,13 +75,21 @@ pub async fn set_project_hidden(
 #[tauri::command]
 pub async fn create_project(
     state: State<'_, StorageState>,
+    runtime: State<'_, AppState>,
     mut input: ProjectInput,
 ) -> CmdResult<String> {
+    let _guard = runtime.terminal_lifecycle.lock().await;
     input.path = normalize(input.path).await?;
     state.database()?.create_project(input).await
 }
 #[tauri::command]
-pub async fn duplicate_project(state: State<'_, StorageState>, source_id: String, mut input: ProjectInput) -> CmdResult<String> {
+pub async fn duplicate_project(
+    state: State<'_, StorageState>,
+    runtime: State<'_, AppState>,
+    source_id: String,
+    mut input: ProjectInput,
+) -> CmdResult<String> {
+    let _guard = runtime.terminal_lifecycle.lock().await;
     input.path = normalize(input.path).await?;
     state.database()?.duplicate_project(&source_id, input).await
 }
@@ -102,7 +113,7 @@ pub async fn update_project(
         }
     }
     if previous.path.to_lowercase() != input.path.to_lowercase() {
-        remove_project_sessions(&runtime, db, &id).await?;
+        remove_project_sessions(&runtime, db, &[&id]).await?;
         runtime.files.remove(&id);
     }
     state.database()?.update_project(&id, input).await
@@ -114,7 +125,7 @@ pub async fn delete_project(
     id: String,
 ) -> CmdResult<()> {
     let _guard = runtime.terminal_lifecycle.lock().await;
-    remove_project_sessions(&runtime, state.database()?, &id).await?;
+    remove_project_sessions(&runtime, state.database()?, &[&id]).await?;
     runtime.files.remove(&id);
     state.database()?.delete_project(&id).await
 }

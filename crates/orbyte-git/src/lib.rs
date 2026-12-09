@@ -212,7 +212,92 @@ pub struct Worktree {
     pub head: String,
     pub branch: Option<String>,
     pub detached: bool,
+    pub locked: bool,
+    pub removal_identity: Option<String>,
 }
+
+#[derive(Clone, Debug)]
+pub struct WorktreeRemoveTarget {
+    pub main_path: PathBuf,
+    pub target_path: PathBuf,
+    identity: String,
+}
+
+#[cfg(windows)]
+fn gitfile_id(file: &std::fs::File) -> std::io::Result<String> {
+    use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+
+    let mut info = MaybeUninit::uninit();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok(format!(
+        "{}:{}:{}",
+        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+    ))
+}
+
+#[cfg(unix)]
+fn gitfile_id(file: &std::fs::File) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
+}
+
+fn removal_identity(tree: &Worktree) -> std::io::Result<String> {
+    let path = Path::new(&tree.path);
+    let gitfile = match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let file = std::fs::File::open(path.join(".git"))?;
+            let metadata = file.metadata()?;
+            let created = metadata.created().or_else(|_| metadata.modified())?;
+            format!("{}:{created:?}", gitfile_id(&file)?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing".into(),
+        Err(error) => return Err(error),
+    };
+    Ok(format!(
+        "{}:{}:{gitfile}",
+        tree.head,
+        tree.branch.as_deref().unwrap_or("")
+    ))
+}
+
+pub fn normalize_path_key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let stripped = text.strip_prefix("//?/").unwrap_or(&text);
+    let trimmed = if stripped.len() > 1 {
+        let candidate = stripped.trim_end_matches('/');
+        // Preserve Windows drive root like "C:/"
+        if candidate.len() == 2 && candidate.as_bytes()[1] == b':' && stripped.len() > 2 {
+            &stripped[..3]
+        } else if candidate.is_empty() {
+            "/"
+        } else {
+            candidate
+        }
+    } else {
+        stripped
+    };
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn same_worktree_path(left: &Path, right: &Path) -> bool {
+    if normalize_path_key(left) == normalize_path_key(right) {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub fn worktree_list(root: &Path) -> Result<Vec<Worktree>, String> {
     let bytes = run(
         root,
@@ -229,6 +314,8 @@ pub fn worktree_list(root: &Path) -> Result<Vec<Worktree>, String> {
                 head: String::new(),
                 branch: None,
                 detached: false,
+                locked: false,
+                removal_identity: None,
             });
         } else if let Some(last) = result.last_mut() {
             if let Some(branch) = field.strip_prefix("branch refs/heads/") {
@@ -240,9 +327,185 @@ pub fn worktree_list(root: &Path) -> Result<Vec<Worktree>, String> {
             if field == "detached" {
                 last.detached = true;
             }
+            if field == "locked" || field.starts_with("locked ") {
+                last.locked = true;
+            }
         }
     }
+    for tree in result.iter_mut().skip(1) {
+        tree.removal_identity = removal_identity(tree).ok();
+    }
     Ok(result)
+}
+
+/// Resolve and validate a linked worktree removal target against the repository's worktree list.
+pub fn check_worktree_remove(
+    root: &Path,
+    path: &Path,
+    force: bool,
+    expected_identity: Option<&str>,
+) -> Result<Option<WorktreeRemoveTarget>, String> {
+    let path_text = path.to_string_lossy();
+    if path_text.is_empty()
+        || !path.is_absolute()
+        || path_text.starts_with("\\\\")
+        || path_text.starts_with("//")
+    {
+        return Err("目标必须是本地绝对路径".into());
+    }
+    let trees = worktree_list(root)?;
+    let main = trees.first().ok_or("未找到主工作树")?;
+    let Some((index, target)) = trees
+        .iter()
+        .enumerate()
+        .find(|(_, tree)| same_worktree_path(Path::new(&tree.path), path))
+    else {
+        return if expected_identity.is_some() {
+            Ok(None)
+        } else {
+            Err("目标不是当前仓库的 Worktree".into())
+        };
+    };
+    if index == 0 {
+        return Err("不能删除主工作树".into());
+    }
+    if expected_identity.is_some() && expected_identity != target.removal_identity.as_deref() {
+        return Ok(None);
+    }
+    let identity = target
+        .removal_identity
+        .clone()
+        .ok_or("无法确认 Worktree 身份")?;
+    if target.locked {
+        return Err("该 Worktree 已被锁定，请先解锁再删除".into());
+    }
+    let target_path = PathBuf::from(&target.path);
+    let main_path = PathBuf::from(&main.path);
+    if target.detached {
+        let refs = run(
+            &main_path,
+            &[
+                "for-each-ref",
+                &format!("--contains={}", target.head),
+                "--count=1",
+                "--format=%(refname)",
+            ],
+            Duration::from_secs(5),
+        )?;
+        if refs.is_empty() {
+            return Err(
+                "该 Worktree 的 detached HEAD 提交没有 Git 引用，请先创建分支或标签".into(),
+            );
+        }
+    }
+    if !force && target_path.try_exists().map_err(|e| e.to_string())? {
+        let changes = run(
+            &target_path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored=matching",
+                "--ignore-submodules=none",
+            ],
+            Duration::from_secs(5),
+        )?;
+        if !changes.is_empty() {
+            return Err("Worktree 存在未提交、未跟踪或被忽略的文件，请先清理或勾选强制删除".into());
+        }
+        let tracked = run(
+            &target_path,
+            &["ls-files", "-v", "-z"],
+            Duration::from_secs(5),
+        )?;
+        for entry in tracked.split(|byte| *byte == 0) {
+            match entry {
+                [b'S', b' ', path @ ..] => {
+                    // Sparse checkout normally leaves skip-worktree files absent.
+                    let path = std::str::from_utf8(path).map_err(|e| e.to_string())?;
+                    match std::fs::symlink_metadata(target_path.join(path)) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error.to_string()),
+                        Ok(_) => {}
+                    }
+                }
+                [flag, b' ', ..] if flag.is_ascii_lowercase() => {}
+                _ => continue,
+            }
+            return Err("Git 索引标记隐藏了部分文件状态，请先检查这些文件或勾选强制删除".into());
+        }
+    }
+    Ok(Some(WorktreeRemoveTarget {
+        main_path,
+        target_path,
+        identity,
+    }))
+}
+
+pub enum WorktreeRemovalState {
+    Registered,
+    DirectoryRemaining,
+    Removed,
+}
+
+pub fn worktree_removal_state(
+    main_path: &Path,
+    target: &Path,
+) -> Result<WorktreeRemovalState, String> {
+    let trees = worktree_list(main_path)?;
+    if !trees
+        .first()
+        .is_some_and(|tree| same_worktree_path(Path::new(&tree.path), main_path))
+    {
+        return Err("无法验证原仓库的主工作树".into());
+    }
+    if trees
+        .iter()
+        .any(|tree| same_worktree_path(Path::new(&tree.path), target))
+    {
+        return Ok(WorktreeRemovalState::Registered);
+    }
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Ok(WorktreeRemovalState::DirectoryRemaining),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(WorktreeRemovalState::Removed)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Remove a linked worktree using the main worktree as working directory so removing
+/// the active worktree does not hold an open handle to the directory being deleted.
+pub fn worktree_remove(resolved: &WorktreeRemoveTarget, force: bool) -> Result<bool, String> {
+    let Some(resolved) = check_worktree_remove(
+        &resolved.main_path,
+        &resolved.target_path,
+        force,
+        Some(&resolved.identity),
+    )?
+    else {
+        return Ok(false);
+    };
+    if !worktree_list(&resolved.main_path)?
+        .iter()
+        .skip(1)
+        .any(|tree| {
+            !tree.locked
+                && tree.removal_identity.as_deref() == Some(&resolved.identity)
+                && same_worktree_path(Path::new(&tree.path), &resolved.target_path)
+        })
+    {
+        return Ok(false);
+    }
+    let target_text = resolved.target_path.to_string_lossy();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.extend(["--", &target_text]);
+    run(&resolved.main_path, &args, Duration::from_secs(30))?;
+    Ok(true)
 }
 pub fn worktree_add(
     root: &Path,
@@ -352,6 +615,146 @@ mod tests {
         let files: Vec<_> = nested.files.iter().map(|f| (f.path.as_str(), f.kind.as_str())).collect();
         assert_eq!(files, [("keep.txt", "added"), ("nested/", "untracked")]);
         assert!(!status(temp.path()).unwrap().is_repo);
+    }
+    #[test]
+    fn removes_linked_worktrees_and_rejects_invalid_targets() {
+        if find_git().is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let remove = |root: &Path, path: &Path, force| {
+            let target = check_worktree_remove(root, path, force, None)?.unwrap();
+            worktree_remove(&target, force)
+        };
+        std::fs::create_dir(&root).unwrap();
+        run(&root, &["init", "-b", "main"], Duration::from_secs(5)).unwrap();
+        std::fs::write(root.join("readme.txt"), "hello").unwrap();
+        run(&root, &["add", "."], Duration::from_secs(5)).unwrap();
+        run(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "initial",
+            ],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        let clean = temp.path().join("wt-clean");
+        worktree_add(&root, &clean, "clean", true).unwrap();
+        let dirty = temp.path().join("wt-dirty");
+        worktree_add(&root, &dirty, "dirty", true).unwrap();
+        let self_wt = temp.path().join("wt-self");
+        worktree_add(&root, &self_wt, "self-remove", true).unwrap();
+        let prunable = temp.path().join("wt-prunable");
+        worktree_add(&root, &prunable, "prunable", true).unwrap();
+        assert_eq!(worktree_list(&root).unwrap().len(), 5);
+
+        // Reject main worktree, unrelated paths, relative paths, and UNC paths.
+        assert!(remove(&root, &root, false).is_err());
+        assert!(remove(&root, &root, true).is_err());
+        assert!(remove(&root, &temp.path().join("unrelated"), false).is_err());
+        assert!(remove(&root, Path::new("relative"), false).is_err());
+        assert!(remove(&root, Path::new(r"\\server\share\wt"), false).is_err());
+
+        // Remove clean worktree normally.
+        assert!(remove(&root, &clean, false).unwrap());
+        assert!(!clean.exists());
+        assert_eq!(worktree_list(&root).unwrap().len(), 4);
+
+        // Dirty worktree requires force.
+        std::fs::write(dirty.join("untracked.txt"), "dirty").unwrap();
+        assert!(remove(&root, &dirty, false).is_err());
+        assert!(dirty.exists());
+        assert!(remove(&root, &dirty, true).unwrap());
+        assert!(!dirty.exists());
+        assert_eq!(worktree_list(&root).unwrap().len(), 3);
+
+        // Removing a worktree when invoked from that worktree itself succeeds via main root.
+        assert!(remove(&self_wt, &self_wt, false).unwrap());
+        assert!(!self_wt.exists());
+        assert_eq!(worktree_list(&root).unwrap().len(), 2);
+
+        // Removing an already-deleted (prunable) worktree cleans up git metadata.
+        std::fs::remove_dir_all(&prunable).unwrap();
+        assert!(remove(&root, &prunable, false).unwrap());
+        assert_eq!(worktree_list(&root).unwrap().len(), 1);
+
+        let timeout = Duration::from_secs(5);
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let flagged = temp.path().join(flag.trim_start_matches('-'));
+            run(
+                &root,
+                &["worktree", "add", "--detach", flagged.to_str().unwrap()],
+                timeout,
+            )
+            .unwrap();
+            run(
+                &flagged,
+                &["update-index", flag, "--", "readme.txt"],
+                timeout,
+            )
+            .unwrap();
+            let file = flagged.join("readme.txt");
+            std::fs::write(&file, "hidden local edit").unwrap();
+            let err = remove(&root, &flagged, false).unwrap_err();
+            assert!(err.contains("索引标记"));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "hidden local edit");
+            assert!(remove(&root, &flagged, true).unwrap());
+        }
+
+        let detached = temp.path().join("wt-detached");
+        run(
+            &root,
+            &["worktree", "add", "--detach", detached.to_str().unwrap()],
+            timeout,
+        )
+        .unwrap();
+        run(
+            &detached,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "detached commit",
+            ],
+            timeout,
+        )
+        .unwrap();
+        for force in [false, true] {
+            assert!(remove(&root, &detached, force)
+                .unwrap_err()
+                .contains("分支或标签"));
+        }
+        run(&detached, &["branch", "preserved-detached-commit"], timeout).unwrap();
+        assert!(remove(&root, &detached, false).unwrap());
+
+        worktree_add(&root, &clean, "clean", false).unwrap();
+        let old = check_worktree_remove(&root, &clean, true, None)
+            .unwrap()
+            .unwrap();
+        assert!(remove(&root, &clean, false).unwrap());
+        worktree_add(&root, &clean, "clean", false).unwrap();
+        let replacement = clean.join("replacement.txt");
+        std::fs::write(&replacement, "different checkout, same branch and HEAD").unwrap();
+        assert!(!worktree_remove(&old, true).unwrap());
+        assert!(replacement.exists());
+
+        #[cfg(windows)]
+        assert_eq!(
+            normalize_path_key(Path::new(r"C:\Übung\Worktree\")),
+            normalize_path_key(Path::new("c:/übung/worktree"))
+        );
     }
     #[test]
     fn limits_records_and_parses_added_deleted() {

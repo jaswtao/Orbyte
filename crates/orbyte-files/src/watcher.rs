@@ -65,6 +65,11 @@ impl ProjectFiles {
         Ok(selected.as_ref().unwrap().search(query))
     }
 }
+pub struct DetachedWatch {
+    id: String,
+    root: PathBuf,
+    sink: Option<Sink>,
+}
 #[derive(Default)]
 pub struct FileManager {
     projects: Mutex<HashMap<String, Arc<ProjectFiles>>>,
@@ -192,6 +197,26 @@ impl FileManager {
     }
     pub fn remove(&self, id: &str) {
         self.projects.lock().unwrap().remove(id);
+    }
+
+    /// Remove a project watcher immediately so external directory deletion is not blocked on Windows,
+    /// returning its configuration in case the operation fails and watching should resume.
+    pub fn detach(&self, id: &str) -> Option<DetachedWatch> {
+        let project = self.projects.lock().unwrap().remove(id)?;
+        let sink = project.sink.lock().unwrap().clone();
+        Some(DetachedWatch {
+            id: id.into(),
+            root: project.root.clone(),
+            sink,
+        })
+    }
+
+    pub fn restore(&self, watch: DetachedWatch) {
+        if let Ok(project) = self.project(&watch.id, &watch.root) {
+            if let Some(sink) = watch.sink {
+                *project.sink.lock().unwrap() = Some(sink);
+            }
+        }
     }
 }
 

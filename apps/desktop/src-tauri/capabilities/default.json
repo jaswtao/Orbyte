@@ -76,6 +76,7 @@
     "allow-git-status",
     "allow-git-worktree-list",
     "allow-git-worktree-add",
+    "allow-git-worktree-remove",
     "allow-list-remote-projects",
     "allow-get-remote-project-workspace",
     "allow-save-remote-project-layout",

@@ -394,6 +394,7 @@ async fn project_path_change_and_deletion_clean_runtime_sessions() {
     // Create through the command boundary so equivalent Windows paths are normalized.
     let duplicate = crate::commands::project::create_project(
         app.state(),
+        app.state(),
         ProjectInput {
             name: "另一项目".into(),
             path: root.join(".").to_str().unwrap().into(),

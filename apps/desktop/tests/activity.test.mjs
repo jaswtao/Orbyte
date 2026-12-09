@@ -45,8 +45,7 @@ for (const alternate of [false, true]) {
       return f.changed()
     }
 
-    assert.equal(await paint(''), true)
-    f.detector.markRead()
+    assert.equal(await paint(''), false)
     assert.equal(await paint('⚠ 1 warning · f2 to view', undefined, 95), false)
     assert.equal(await paint('⚠️ 12 warnings · f2 to view'), false)
     assert.equal(await paint('2 warnings · f2 to view'), false)
@@ -62,8 +61,7 @@ for (const alternate of [false, true]) {
     assert.equal(f.detector.unread, false)
 
     for (const footer of ['? for shortcuts', 'esc to interrupt']) {
-      assert.equal(await paint('', undefined, 96, footer), true)
-      f.detector.markRead()
+      assert.equal(await paint('', undefined, 96, footer), false)
       assert.equal(await paint('⚠ 1 warning · f2 to view', undefined, 95, footer), false)
       assert.equal(await paint('2 warnings · f2 to view', undefined, 95, footer), false)
       assert.equal(await paint('', undefined, 96, footer), false)
@@ -105,8 +103,7 @@ for (const alternate of [false, true]) {
     assert.equal(f.detector.unread, false)
     // Warning placed above the status bar or between status and footer should not change line counts.
     await f.write(`\x1b[2J\x1b[HReady\r\n    ⚠ 1 warning · f2 to view\r\n\x1b[36mGPT-6.1-Sol medium · C:\\Orbyte · Context 1.5% used · 5h 79.5% left · weekly 79.5% left\x1b[0m\r\n\r\nesc to interrupt`)
-    assert.equal(f.changed(), true)
-    f.detector.markRead()
+    assert.equal(f.changed(), false)
     await f.write(`\x1b[2J\x1b[HReady\r\n\r\n\x1b[36mGPT-6.1-Sol medium · C:\\Orbyte · Context 2% used · 5h 79% left · weekly 79% left\x1b[0m\r\n    2 warnings · f2 to view\r\nesc to interrupt`)
     assert.equal(f.changed(), false)
     assert.equal(f.detector.unread, false)
@@ -119,7 +116,71 @@ for (const alternate of [false, true]) {
     await paint(2, 80, '', 'New reply')
     assert.equal(f.detector.unread, true, 'Status refreshes must preserve unread replies')
     f.detector.markRead()
-    assert.equal(await paint(3, 79, '', 'New reply', 'Other model'), true, 'Model changes remain content changes')
+    assert.equal(await paint(3, 79, '', 'New reply', 'Other model'), false)
+  })
+
+  test(`footer-only updates leave numeric replies detectable (${alternate ? 'alternate' : 'normal'})`, async (t) => {
+    const f = contentFixture(t)
+    f.term.resize(100, 20)
+    if (alternate) await f.write('\x1b[?1049h')
+    const paint = async (footer, body = 'Answer: 42') => {
+      await f.write(`\x1b[2J\x1b[H${body}\x1b[17;1H${footer}`)
+      f.changed()
+      return f.detector.unread
+    }
+
+    assert.equal(await paint(''), true)
+    f.detector.markRead()
+    for (const footer of [
+      'GPT-6.2-Sol medium · Context 7% used · 5h 95% left · weekly 90% left',
+      'Context 7% used · 5h 94% left',
+      'Context 8% used\r\n5h 94% left',
+      'Context 8% used\r\n· 5h 94% left',
+      '5h 94% left · resets today',
+      'quota 30% · resets today',
+      'quota 100% · resets tomorrow',
+      '⚠ Warning: rate limit is nearly reached\r\n? for shortcuts',
+      '⚠\uFE0E Warning: rate limit is nearly reached\r\n? for shortcuts',
+      '? for shortcuts\r\n⚠ Warning: rate limit reached',
+      '',
+    ]) {
+      assert.equal(await paint(footer), false, footer)
+    }
+    assert.equal(await paint('? for shortcuts', 'Answer: 43'), true)
+    assert.equal(await paint('esc to interrupt', 'Answer: 43'), true)
+    f.detector.markRead()
+    assert.equal(await paint('esc to interrupt', 'Answer: 43!'), true)
+    f.detector.markRead()
+    assert.equal(await paint('esc to interrupt', 'Answer: 43!\r\n⚠ Warning: build failed'), true)
+    f.detector.markRead()
+    // A reply warning directly above a footer row (with no blank padding) must still trigger unread.
+    await f.write('\x1b[2J\x1b[HAnswer: 43!\r\n⚠ Warning: build failed again\r\nesc to interrupt')
+    f.changed()
+    assert.equal(f.detector.unread, true)
+  })
+
+  test(`Codex 0.174 quota notices and idle UI do not set unread (${alternate ? 'alternate' : 'normal'})`, async (t) => {
+    const f = contentFixture(t)
+    f.term.resize(138, 42)
+    if (alternate) await f.write('\x1b[?1049h')
+    const notice = (threshold) => `⚠Heads up, you have less than ${threshold}% of your 5h limit left. Run /status for a breakdown.`
+    const paint = async ({ notices = [], banner = '', body = '' } = {}) => {
+      const transcript = ['  >_ OpenAI Codex (v0.174.0)\r\n     ~\\Projects\\Example', ...notices.map(notice), body].join('\r\n\r\n')
+      const status = '  GPT-6.2-Sol high · ~\\Projects\\Example · Context 0% used'
+      const shortcuts = '  ← for agents · ? for shortcuts'
+      await f.write(`\x1b[2J\x1b[H${transcript}\x1b[37;86H${banner}\x1b[39;1H› Ask Codex to do anything\x1b[41;1H${status}\x1b[42;1H${shortcuts}${notices.length ? `\x1b[113G⚠${notices.length} warnings · f2 to view` : ''}`)
+      f.changed()
+      return f.detector.unread
+    }
+
+    assert.equal(await paint(), false, 'Opening the idle Codex terminal provides no reply')
+    assert.equal(await paint({ notices: [50] }), false, 'A threshold notice above the composer does not count')
+    assert.equal(await paint({ banner: '⚠5h limit: 24% left · resets at 8:16 PM · /status' }), false, 'The right-aligned limit banner does not count')
+    assert.equal(await paint({ notices: [50, 25], banner: '⚠5h limit: 22% left · resets at 8:16 PM · /status' }), false)
+    assert.equal(await paint({ body: 'Answer: 42' }), true)
+    f.detector.markRead()
+    assert.equal(await paint({ body: 'Answer: 42', notices: [50, 25], banner: '⚠5h limit: 22% left · resets at 8:16 PM · /status' }), false)
+    assert.equal(await paint({ body: 'Answer: 43', notices: [50, 25], banner: '⚠5h limit: 21% left · resets at 8:16 PM · /status' }), true)
   })
 }
 
