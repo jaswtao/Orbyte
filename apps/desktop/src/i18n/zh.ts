@@ -292,6 +292,11 @@ export const zh: Record<MessageKey, string> = {
   'terminal.copyFailed': '复制失败：{reason}',
   'terminal.screenshotTooLarge': '截图不能超过 50 MiB',
   'terminal.pasteFailed': '粘贴失败：{reason}',
+  'terminal.openLinkFailed': '无法打开该链接。',
+  'terminal.linkBlocked': '终端不能打开此类型的文件。',
+  'terminal.linkMismatch': '链接目标和屏幕上的文字不一致。',
+  'terminal.confirmOpenTitle': '打开文件',
+  'terminal.confirmOpenPath': '打开这个文件？\n{path}',
   'terminal.exportTruncated': '[输出超过大小上限，已截去最旧内容]\r\n',
 
   'message.errorTitle': '操作未完成',

@@ -9,6 +9,7 @@ import {
   NNotificationProvider,
   NButton,
   NConfigProvider,
+  NModal,
   darkTheme,
   dateEnUS,
   dateZhCN,
@@ -44,9 +45,29 @@ import CloseConfirmDialog from './components/dialogs/CloseConfirmDialog.vue'
 import RemoteSidebar from './components/remote/RemoteSidebar.vue'
 import RemoteDeck from './components/remote/RemoteDeck.vue'
 import { bindTerminalActivation } from './services/terminal/activation'
+import { setTerminalLinkConfirmer } from './services/terminal/links'
 import { terminalApi } from './services/terminalApi'
 const unbindTerminalActivation = bindTerminalActivation(document, terminalApi.setActiveTerminal)
 onBeforeUnmount(unbindTerminalActivation)
+const confirmingLinkPath = ref<string | null>(null)
+let resolveLinkConfirm: ((approved: boolean) => void) | null = null
+function finishLinkConfirm(approved: boolean) {
+  const resolve = resolveLinkConfirm
+  resolveLinkConfirm = null
+  confirmingLinkPath.value = null
+  resolve?.(approved)
+}
+setTerminalLinkConfirmer((path) => {
+  if (disposed || resolveLinkConfirm) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    resolveLinkConfirm = resolve
+    confirmingLinkPath.value = path
+  })
+})
+onBeforeUnmount(() => {
+  setTerminalLinkConfirmer(null)
+  finishLinkConfirm(false)
+})
 const git = useGit()
 const activities = reactive(new Map<string, Activity>())
 const worktreeDialog = ref(false)
@@ -170,7 +191,7 @@ function editGroup(group?: ProjectGroup) { editingGroup.value = group ?? null; g
 function confirmProjectChange(id: string) { return deck.value?.confirmProjectChange(id) ?? Promise.resolve(true) }
 function confirmWorktreeProjectRemoval(id: string, force: boolean) { return deck.value?.confirmProjectChange(id, { keepDrafts: true, allowSave: !force }) ?? Promise.resolve(true) }
 async function workspaceShortcut(event: KeyboardEvent) {
-  if (renamingProject.value || projectDialog.value || groupDialog.value || deleting.value || settingsDialog.value || closeDialog.value || worktreeDialog.value || recoveryDialog.value) return
+  if (renamingProject.value || projectDialog.value || groupDialog.value || deleting.value || settingsDialog.value || closeDialog.value || worktreeDialog.value || recoveryDialog.value || confirmingLinkPath.value) return
   const command = matchShortcut(event, store.settings?.shortcuts, ['project'])
   if (!command || command === 'rename') return
   if (command === 'sidebarViewPrevious' || command === 'sidebarViewNext') {
@@ -234,7 +255,7 @@ function renameShortcut(event: KeyboardEvent) {
   const command = matchShortcut(event, store.settings?.shortcuts, ['project'])
   renameTarget.keydown(event, command === 'rename')
   if (command !== 'rename' || event.repeat || disposed || !store.ready || store.busy) return
-  if (renamingProject.value || projectDialog.value || groupDialog.value || deleting.value || settingsDialog.value || closeDialog.value || worktreeDialog.value || recoveryDialog.value) return
+  if (renamingProject.value || projectDialog.value || groupDialog.value || deleting.value || settingsDialog.value || closeDialog.value || worktreeDialog.value || recoveryDialog.value || confirmingLinkPath.value) return
   if (Array.from(document.querySelectorAll('[aria-modal="true"], .n-dropdown-menu')).some((element) => element.getClientRects().length)) return
   const target = renameTarget.target
   if (!target) return
@@ -336,7 +357,7 @@ onBeforeUnmount(() => { disposed = true; cleanupResize?.(); unlistenClose?.(); d
             <NButton :disabled="store.busy" @click="editProject(store.active)">{{ t('app.editProject') }}</NButton>
             <NButton :disabled="store.busy" @click="deleting = { kind: 'project', id: store.active.id, name: store.active.name }">{{ t('app.deleteProject') }}</NButton>
           </header>
-          <RemoteDeck v-if="store.ready && store.settings" ref="remoteDeck" :settings="store.settings" :appearance="appearance" :active="sidebarView === 'remote'" :shortcuts-blocked="!!renamingProject || recoveryDialog || worktreeDialog || projectDialog || groupDialog || !!deleting || settingsDialog || closeDialog" @error="reportError" />
+          <RemoteDeck v-if="store.ready && store.settings" ref="remoteDeck" :settings="store.settings" :appearance="appearance" :active="sidebarView === 'remote'" :shortcuts-blocked="!!renamingProject || recoveryDialog || worktreeDialog || projectDialog || groupDialog || !!deleting || settingsDialog || closeDialog || !!confirmingLinkPath" @error="reportError" />
           <div v-if="sidebarView !== 'remote' && !store.active" class="workspace-placeholder">
             <div class="welcome-mark"><UiIcon name="terminal" :size="32" /></div>
             <div class="welcome-copy"><h1>{{ t('app.welcomeTitle') }}</h1><p>{{ store.ready ? t('app.welcomeReady') : store.error ? t('app.welcomeError') : t('app.welcomeLoading') }}</p></div>
@@ -346,7 +367,7 @@ onBeforeUnmount(() => { disposed = true; cleanupResize?.(); unlistenClose?.(); d
           </div>
           <WorkspaceDeck @recovery-visibility="recoveryDialog = $event" @activate="store.activate($event)" ref="deck" v-if="store.ready && store.settings" v-show="sidebarView !== 'remote' && !!store.active" tabs-target="#workspace-titlebar-tabs"
             :appearance="appearance" :projects="store.projects" :settings="store.settings" :active-id="sidebarView === 'remote' ? null : store.active?.id ?? null"
-            :shortcuts-blocked="!!renamingProject || recoveryDialog || worktreeDialog || projectDialog || groupDialog || !!deleting || settingsDialog || closeDialog"
+            :shortcuts-blocked="!!renamingProject || recoveryDialog || worktreeDialog || projectDialog || groupDialog || !!deleting || settingsDialog || closeDialog || !!confirmingLinkPath"
             @error="reportError" @activity="(id, state) => activities.set(id, state)"
             @files-changed="(id, change) => { fileChanges.set(id, change); git.schedule(id) }" />
         </main>
@@ -358,6 +379,13 @@ onBeforeUnmount(() => { disposed = true; cleanupResize?.(); unlistenClose?.(); d
       <GroupDialog v-model:show="groupDialog" :group="editingGroup" />
       <DeleteConfirmDialog v-model:item="deleting" :confirm-project-change="confirmProjectChange" />
       <CloseConfirmDialog :show="closeDialog" :busy="closeBusy" :error="store.error" :unsaved="closeUnsaved" :transfers="closeTransfers" @resolve="resolveClose" />
+      <NModal :show="!!confirmingLinkPath" preset="card" :title="t('terminal.confirmOpenTitle')" class="form-modal" @update:show="(show) => { if (!show) finishLinkConfirm(false) }">
+        <p class="terminal-link-confirm">{{ t('terminal.confirmOpenPath', { path: confirmingLinkPath ?? '' }) }}</p>
+        <div class="dialog-actions">
+          <NButton @click="finishLinkConfirm(false)">{{ t('common.cancel') }}</NButton>
+          <NButton type="primary" @click="finishLinkConfirm(true)">{{ t('common.confirm') }}</NButton>
+        </div>
+      </NModal>
     </div>
     </NNotificationProvider>
   </NConfigProvider>

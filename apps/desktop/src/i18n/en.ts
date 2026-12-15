@@ -290,6 +290,11 @@ export const en = {
   'terminal.copyFailed': 'Copy failed: {reason}',
   'terminal.screenshotTooLarge': 'A screenshot cannot exceed 50 MiB',
   'terminal.pasteFailed': 'Paste failed: {reason}',
+  'terminal.openLinkFailed': 'Could not open the link.',
+  'terminal.linkBlocked': 'This file type cannot be opened from the terminal.',
+  'terminal.linkMismatch': 'The link target does not match the text on screen.',
+  'terminal.confirmOpenTitle': 'Open file',
+  'terminal.confirmOpenPath': 'Open this file?\n{path}',
   'terminal.exportTruncated': '[Output exceeded the size limit; oldest content was removed]\r\n',
 
   'message.errorTitle': 'Action not completed',

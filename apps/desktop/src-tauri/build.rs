@@ -56,6 +56,7 @@ const COMMANDS: &[&str] = &[
     "set_active_terminal",
     "resize_terminal",
     "stop_terminal",
+    "open_terminal_link",
     "list_remote_projects",
     "get_remote_project_workspace",
     "save_remote_project_layout",

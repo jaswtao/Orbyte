@@ -251,6 +251,7 @@ pub fn run() {
             commands::terminal::set_active_terminal,
             commands::terminal::resize_terminal,
             commands::terminal::stop_terminal,
+            commands::links::open_terminal_link,
             commands::remote::list_remote_projects,
             commands::remote::get_remote_project_workspace,
             commands::remote::save_remote_project_layout,

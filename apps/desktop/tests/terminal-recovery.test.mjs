@@ -100,6 +100,7 @@ function clientFixture(t, events = {}, clock = { setTimeout, clearTimeout, perfo
       if (name === './sudoInput') return sudoInputModule
       if (name === './ime') return realTerminal ? imeModule : { bindTerminalIme: () => ({ dispose() {}, reset() {}, recover() {}, refresh() {} }) }
       if (name === './selection') return { bindTerminalSelection: () => ({ dispose() {} }) }
+      if (name === './links') return { bindTerminalLinks: () => ({ dispose() {} }), confirmTerminalLink: async () => false }
       if (name === './shellIntegration') return { ShellIntegration: class { reset() {} input() {} } }
       if (name === '../remote/directory') return directoryModule
       if (name === './contentActivity') return contentModule

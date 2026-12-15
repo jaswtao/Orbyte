@@ -5,6 +5,7 @@
 
 pub mod diagnostics;
 pub mod terminal;
+pub mod links;
 pub mod clipboard;
 pub mod export;
 pub mod git;

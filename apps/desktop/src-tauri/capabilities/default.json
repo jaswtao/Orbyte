@@ -69,6 +69,7 @@
     "allow-stop-terminal",
     "allow-list-launch-presets",
     "allow-export-terminal-output",
+    "allow-open-terminal-link",
     "notification:allow-notify",
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",

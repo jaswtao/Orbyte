@@ -341,7 +341,7 @@ function projectNavigation(visible) {
   const store = { projects, groups: [{ id: 'first' }, { id: 'second' }], active: projects[2], activate: (id) => { selected.push(id); return true } }
   const focused = []
   const context = { matchShortcut, filterProjects, store, nextTick, disposed: false, sidebarView: { value: 'projects' }, sidebarVisible: false, setSidebarVisible(value) { context.sidebarVisible = value }, focused, deck: { value: { focusTerminal() { focused.push('local') } } }, remoteDeck: { value: { focusTerminal() { focused.push('remote') } } }, sidebar: { value: visible === undefined ? undefined : { revealProject: (id) => revealed.push(id), getNavigationProjects: () => visible.map((id) => projects.find((p) => p.id === id)) } } }
-  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog']) context[name] = { value: false }
+  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog', 'confirmingLinkPath']) context[name] = { value: false }
   vm.createContext(context)
   vm.runInContext(handlerJs, context)
   return { store, selected, revealed, focused, context, press(key, overrides = {}) { return context.workspaceShortcut({ key, code: key, ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {}, ...overrides }) } }
@@ -541,7 +541,7 @@ function sidebarResize(innerWidth = 1200) {
     SIDEBAR_MIN: 220, SIDEBAR_MAX: 640, window: { innerWidth },
     localStorage: { setItem: (name, value) => stored.set(name, value) },
   }
-  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog']) context[name] = { value: false }
+  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog', 'confirmingLinkPath']) context[name] = { value: false }
   vm.createContext(context)
   vm.runInContext(clampJs + persistJs + handlerJs, context)
   return {
@@ -1168,7 +1168,7 @@ function appRenameFixture() {
     deck: { value: { renameActiveTab: () => { tabRenames++; return true } } },
     remoteDeck: { value: { renameActiveTab: () => { remoteRenames++; return true } } },
   })
-  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog']) context[name] = ref(null)
+  for (const name of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog', 'confirmingLinkPath']) context[name] = ref(null)
   vm.runInContext(appRenameJs, context)
   const press = (extra = {}) => {
     const event = { ...key('F2'), key: 'F2', preventDefault() { this.prevented = true }, stopImmediatePropagation() { this.stopped = true }, ...extra }
@@ -1221,7 +1221,7 @@ test('Rename shortcuts preserve input defaults through both app handlers', async
 })
 
 test('App rename ignores blocked, repeated, composing, missing and hidden targets', () => {
-  for (const blocked of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog']) {
+  for (const blocked of ['renamingProject', 'projectDialog', 'groupDialog', 'deleting', 'settingsDialog', 'closeDialog', 'worktreeDialog', 'recoveryDialog', 'confirmingLinkPath']) {
     const { context, press } = appRenameFixture()
     context[blocked].value = true
     assert.equal(press().stopped, undefined, blocked)

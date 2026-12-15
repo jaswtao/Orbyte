@@ -16,6 +16,7 @@ import { InputQueue } from './inputQueue'
 import { SudoInput } from './sudoInput'
 import { bindTerminalIme } from './ime'
 import { bindTerminalSelection } from './selection'
+import { bindTerminalLinks, confirmTerminalLink } from './links'
 import { ShellIntegration, type ShellEvent } from './shellIntegration'
 import { remoteDirectory, type RemotePromptEvent } from '../remote/directory'
 import { ContentActivity } from './contentActivity'
@@ -106,6 +107,7 @@ export class TerminalClient {
   private readonly observer: ResizeObserver
   private readonly ime: ReturnType<typeof bindTerminalIme>
   private readonly selection: IDisposable
+  private readonly links: { dispose(): void }
   private pendingChannel: { frames: TerminalFrameData[]; bytes: number; dropped: number } | null = null
   private activeChannel: { frames: TerminalFrameData[]; bytes: number; dropped: number } | null = null
   status: TerminalStatus = { state: 'starting' }
@@ -118,6 +120,21 @@ export class TerminalClient {
     this.term = new Terminal({ scrollback: 5000, cursorBlink: true, allowProposedApi: false, wordSeparator: ' ()[]{}\',"`\\/:>-', ...options })
     this.term.loadAddon(this.fit)
     this.term.open(container)
+    const shellIntegration = events.shellIntegration !== false
+    this.links = bindTerminalLinks(this.term, (target) => {
+      if (this.disposed) return
+      void terminalApi.openLink(target).catch(() => {
+        if (!this.disposed) this.events.onError?.(t('terminal.openLinkFailed'))
+      })
+    }, () => {
+      if (!this.disposed) this.events.onError?.(t('terminal.linkBlocked'))
+    }, {
+      allowLocal: shellIntegration,
+      mismatch: () => {
+        if (!this.disposed) this.events.onError?.(t('terminal.linkMismatch'))
+      },
+      confirm: confirmTerminalLink,
+    })
     this.term.onResize(() => this.safe(() => this.contentActivity.resized(this.term.buffer.active)))
     this.term.onWriteParsed(() => {
       // Merge the repaint after a clear into one comparison once output goes quiet; sustained output triggers at most one settle per second.
@@ -125,7 +142,6 @@ export class TerminalClient {
     })
     this.ime = bindTerminalIme(this.term, () => this.isVisible())
     this.selection = bindTerminalSelection(this.term)
-    const shellIntegration = events.shellIntegration !== false
     if (shellIntegration) {
       for (const code of [133, 9, 7]) this.term.parser.registerOscHandler(code, (data) => {
         this.safe(() => {
@@ -441,6 +457,7 @@ export class TerminalClient {
     this.input.setSender(null)
     this.ime.dispose()
     this.selection.dispose()
+    this.links.dispose()
     this.term.dispose()
   }
 

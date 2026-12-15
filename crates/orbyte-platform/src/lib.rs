@@ -8,6 +8,7 @@ pub mod file_manager;
 pub mod shell_integration;
 pub mod launch;
 pub mod path;
+pub mod external;
 
 #[cfg(windows)]
 pub mod windows;

@@ -806,6 +806,28 @@ button:focus-visible, select:focus-visible {
   color: var(--danger);
 }
 
+.terminal-link-target {
+  position: absolute;
+  z-index: 30;
+  max-width: min(480px, 80%);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--elevated);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-all;
+  pointer-events: none;
+  display: none;
+}
+
+.terminal-link-confirm {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 @media (max-width: 900px) {
   .sidebar-heading {
     flex-wrap: wrap;

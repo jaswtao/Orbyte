@@ -100,4 +100,6 @@ export const terminalApi = {
       : { terminalId, cols: size.cols, rows: size.rows }),
 
   stopTerminal: (terminalId: string) => invoke<number | null>('stop_terminal', { terminalId }),
+
+  openLink: (target: string) => invoke<void>('open_terminal_link', { target }),
 }
