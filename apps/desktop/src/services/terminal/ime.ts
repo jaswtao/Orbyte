@@ -242,7 +242,7 @@ export function bindTerminalIme(term: Terminal, visible: () => boolean = () => t
     sync()
   }
   const reset = () => { cursorHidden = false; composing = false; clearPosition() }
-  // xterm.reset() preserves DECTCEM. A resize redraw need not repeat that mode,
+  // A viewport clear preserves DECTCEM. A resize redraw need not repeat that mode,
   // so keep tracking it while discarding coordinates from the previous screen.
   // Leave an active native composition intact to avoid losing unsent text.
   const recover = () => { clearPosition() }

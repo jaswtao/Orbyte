@@ -113,6 +113,18 @@
   background: var(--selection);
 }
 
+.remote-pinned-dock {
+  padding-left: 0;
+}
+
+.remote-pinned-dock .remote-project {
+  margin: 0;
+}
+
+.remote-pinned-dock .remote-project-select {
+  cursor: pointer;
+}
+
 .remote-project-select {
   display: flex;
   flex: 1;

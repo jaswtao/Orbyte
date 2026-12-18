@@ -476,3 +476,35 @@ async fn project_path_change_and_deletion_clean_runtime_sessions() {
     db.delete_project(&duplicate).await.unwrap();
     std::fs::remove_dir(root).unwrap();
 }
+
+#[tokio::test]
+async fn terminal_environment_and_open_windows_terminal_validate_paths() {
+    let env = terminal_environment();
+    assert!(env["windowsBuild"].as_u64().is_some_and(|build| build > 0));
+    assert!(env["windowsTerminal"].is_boolean());
+
+    let (app, db, project) = fixture().await;
+    assert!(open_windows_terminal(app.state(), "missing-project".into(), project.workspace_id.clone())
+        .await
+        .is_err());
+
+    let missing_dir = std::env::temp_dir().join(format!("orbyte-wt-missing-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&missing_dir).unwrap();
+    let normalized = orbyte_platform::path::normalize_project_path(missing_dir.to_str().unwrap()).unwrap();
+    let created_id = db
+        .create_project(ProjectInput {
+            name: "missing-wt".into(),
+            path: normalized,
+            group_id: None,
+            favorite: false,
+        })
+        .await
+        .unwrap();
+    let created = db.list_projects().await.unwrap().into_iter().find(|p| p.id == created_id).unwrap();
+    std::fs::remove_dir(&missing_dir).unwrap();
+
+    let err = open_windows_terminal(app.state(), created.id, created.workspace_id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("无法访问项目目录"), "unexpected error: {err}");
+}

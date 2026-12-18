@@ -47,6 +47,42 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + '
     tauri::async_runtime::spawn_blocking(f).await.map_err(err_text)?
 }
 
+fn windows_terminal() -> Option<std::path::PathBuf> {
+    // Only use the Windows app execution alias, never a program in the project.
+    let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join(r"Microsoft\WindowsApps\wt.exe");
+    (cfg!(windows) && path.is_absolute() && path.symlink_metadata().is_ok()).then_some(path)
+}
+
+#[tauri::command]
+pub fn terminal_environment() -> serde_json::Value {
+    #[cfg(windows)]
+    let build = Some(windows_version::OsVersion::current().build);
+    #[cfg(not(windows))]
+    let build = None::<u32>;
+    serde_json::json!({ "windowsBuild": build, "windowsTerminal": windows_terminal().is_some() })
+}
+
+#[tauri::command]
+pub async fn open_windows_terminal(
+    storage: State<'_, StorageState>,
+    project_id: String,
+    workspace_id: String,
+) -> CmdResult<()> {
+    let root = storage.database()?.workspace_project_path(&project_id, &workspace_id).await?;
+    blocking(move || {
+        let cwd = orbyte_platform::path::resolve_terminal_directory(&root, "")?;
+        let program = windows_terminal().ok_or("Windows Terminal unavailable")?;
+        // Keep project names out of wt's semicolon-separated command syntax.
+        std::process::Command::new(program)
+            .current_dir(cwd)
+            .args(["-d", "."])
+            .spawn()
+            .map_err(err_text)?;
+        Ok(())
+    }).await
+}
+
 #[tauri::command]
 pub async fn list_available_shells(state: State<'_, AppState>) -> CmdResult<Vec<ShellInfo>> {
     let shells = state.shells.clone();
@@ -101,6 +137,20 @@ pub async fn create_terminal(
     }
 }
 
+fn preset_command(program: &std::path::Path, preset: &str, inline: bool) -> String {
+    let quoted = orbyte_platform::shell_integration::quote_powershell(&program.to_string_lossy());
+    let flag = if preset == "codex" && inline { " --no-alt-screen" } else { "" };
+    format!("& {quoted}{flag}")
+}
+
+#[test]
+fn inline_mode_only_applies_to_the_codex_preset() {
+    let path = std::path::Path::new("a b's.cmd");
+    assert_eq!(preset_command(path, "codex", true), "& 'a b''s.cmd' --no-alt-screen");
+    assert_eq!(preset_command(path, "codex", false), "& 'a b''s.cmd'");
+    assert_eq!(preset_command(path, "claude-code", true), "& 'a b''s.cmd'");
+}
+
 async fn spawn_config(
     state: &AppState,
     db: &orbyte_storage::Database,
@@ -112,7 +162,9 @@ async fn spawn_config(
     let shell = ShellType::parse(&config.shell_type)
         .ok_or_else(|| format!("不支持的 Shell：{}", config.shell_type))?;
     let directory = state.integration_dir.get().cloned().unwrap_or_default();
-    let enabled = db.get_settings().await?["shell_integration"].as_bool().unwrap_or(true)
+    let settings = db.get_settings().await?;
+    let inline = settings["codex_inline"].as_bool().unwrap_or(false);
+    let enabled = settings["shell_integration"].as_bool().unwrap_or(true)
         && state.integration_dir.get().is_some();
     let shells = state.shells.clone();
     let terminals = state.terminals.clone();
@@ -128,7 +180,7 @@ async fn spawn_config(
         let (mut args, env) = orbyte_platform::shell_integration::launch_spec(shell, &directory, enabled);
         if let Some(preset) = &config.launch_preset {
             let program = orbyte_platform::launch::presets().iter().find(|p| &p.preset == preset).and_then(|p| p.program.as_ref()).ok_or("启动预设不可用")?;
-            let command = format!("& {}", orbyte_platform::shell_integration::quote_powershell(&program.to_string_lossy()));
+            let command = preset_command(program, preset, inline);
             if enabled { let last = args.last_mut().ok_or("预设需要 PowerShell")?; last.push_str("; "); last.push_str(&command); }
             else { args = vec!["-NoLogo".into(), "-NoExit".into(), "-Command".into(), command]; }
         }

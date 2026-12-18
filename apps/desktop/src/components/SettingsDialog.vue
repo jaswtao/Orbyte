@@ -15,7 +15,7 @@ import { shellLabel, t } from '../i18n'
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ 'update:show': [show: boolean] }>()
 const store = useProjects()
-const draft = reactive<Settings>({ shortcuts: {}, active_project_id: null, show_workspace_header: false, show_hidden_projects: false, shell_integration: true, confirm_close_terminal: true, notify_command_seconds: 30, theme: 'dark', workspace_border_color: null, workspace_border_intensity: 100, font_family: '', font_size: 14, scrollback: 5000, default_shell: 'powershell', default_directory: null, language: 'en' })
+const draft = reactive<Settings>({ shortcuts: {}, active_project_id: null, show_workspace_header: false, show_hidden_projects: false, shell_integration: true, codex_inline: false, confirm_close_terminal: true, notify_command_seconds: 30, theme: 'dark', workspace_border_color: null, workspace_border_intensity: 100, font_family: '', font_size: 14, scrollback: 5000, default_shell: 'powershell', default_directory: null, language: 'en' })
 const osTheme = useOsTheme()
 const draftAppearance = computed(() => resolveAppearance(draft.theme, osTheme.value))
 const borderColor = computed({
@@ -60,9 +60,9 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const { theme, workspace_border_color, workspace_border_intensity, font_family, font_size, scrollback, default_shell, shell_integration, confirm_close_terminal, notify_command_seconds, language } = draft
+    const { theme, workspace_border_color, workspace_border_intensity, font_family, font_size, scrollback, default_shell, shell_integration, codex_inline, confirm_close_terminal, notify_command_seconds, language } = draft
     const shortcuts = store.settings.shortcuts
-    if (!await store.run(() => projectApi.setSettings({ shortcuts, theme, workspace_border_color, workspace_border_intensity, font_family, font_size, scrollback, default_shell, shell_integration, confirm_close_terminal, notify_command_seconds, language, default_directory: draft.default_directory?.trim() || null }))) {
+    if (!await store.run(() => projectApi.setSettings({ shortcuts, theme, workspace_border_color, workspace_border_intensity, font_family, font_size, scrollback, default_shell, shell_integration, codex_inline, confirm_close_terminal, notify_command_seconds, language, default_directory: draft.default_directory?.trim() || null }))) {
       error.value = store.error
       return
     }
@@ -103,6 +103,7 @@ async function save() {
         </template>
         <NSwitch v-model:value="draft.shell_integration" />
       </NFormItem>
+      <NFormItem :label="t('settings.codexInline')"><div><NSwitch v-model:value="draft.codex_inline" /><div>{{ t('settings.codexInlineHint') }}</div></div></NFormItem>
       </fieldset><fieldset class="settings-section"><legend>{{ t('settings.notifications') }}</legend>
       <NFormItem :label="t('settings.notifyThreshold')"><NInputNumber v-model:value="draft.notify_command_seconds" :min="0" :max="3600" :precision="0" /></NFormItem>
       </fieldset><fieldset class="settings-section"><legend>{{ t('settings.defaults') }}</legend>

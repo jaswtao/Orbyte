@@ -4,11 +4,12 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { compile, computed, createRenderer, h, nextTick, reactive, ref, watch } from 'vue'
 import { loadService } from './load-service.mjs'
 const { buildMenuOptions, setLocale } = await loadService('sidebar/menu')
 const { dragPayload, parseDragPayload, reorderGroupIds, reorderProjectEntries } = await loadService('sidebar/reorder')
 const { filterProjects, firstVisibleProject } = await loadService('sidebar/filter')
+const { listScrollbarWidth, resolvePinnedEdge } = await loadService('sidebar/pinnedActive')
 const target = { kind: 'project', id: 'a' }
 test('空目标没有菜单', () => assert.deepEqual(buildMenuOptions(null, [], null, false), []))
 test('复制项目预填原目录并允许选择其他分组', async () => {
@@ -85,13 +86,50 @@ test('拖拽完整列表时保留隐藏项目', () => {
   assert.equal(visibilityProjects[0].hidden, true)
 })
 
+test('项目列表在文件和远程视图间切换后保留滚动位置', async () => {
+  const source = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const render = compile(source.slice(source.indexOf('<FileTree '), source.indexOf('</aside>')))
+  const node = () => ({ children: [] })
+  function remove(child) {
+    if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1)
+    child.parent = null
+  }
+  const renderer = createRenderer({
+    createElement: node, createText: node, createComment: node, patchProp() {}, remove,
+    parentNode: child => child.parent,
+    nextSibling: child => child.parent.children[child.parent.children.indexOf(child) + 1],
+    insert(child, parent, anchor) {
+      remove(child)
+      child.parent = parent
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, child)
+    },
+  })
+  const app = renderer.createApp({
+    render,
+    components: { FileTree: () => h('files'), RemoteSidebar: () => h('remote'), ProjectSidebar: { render: () => h('list') } },
+    data: () => ({ sidebarView: 'projects', store: { active: { id: 'a' } }, activities: new Map(),
+      fileChanges: new Map(), deck: null, deleting: null }),
+    methods: { reportError() {}, openWorktree() {}, editProject() {}, duplicateProject() {}, editGroup() {} },
+  })
+  const vm = app.mount(node())
+  const list = vm.$refs.sidebar.$el
+  list.scrollTop = 320
+  for (const view of ['files', 'remote', 'projects', 'remote', 'projects']) {
+    vm.sidebarView = view
+    await nextTick()
+    if (view === 'projects') assert.equal(vm.$refs.sidebar.$el.scrollTop, 320)
+    else assert.equal(vm.$refs.sidebar, null)
+  }
+  app.unmount()
+})
+
 const sidebarSource = await readFile(new URL('../src/components/sidebar/ProjectSidebar.vue', import.meta.url), 'utf8')
 const sidebarScript = sidebarSource.split('<script setup lang="ts">')[1].split('</script>')[0].replace(/^import .*$/gm, '')
 const sidebarJs = ts.transpileModule(sidebarScript, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 
 function sidebarFixture(activeId = 'visible', fail = false) {
   const calls = []
-  const observers = [], frames = new Map(), cleanup = []
+  const observers = [], frames = new Map(), cleanup = [], activated = []
   let frameId = 0
   const projects = structuredClone(visibilityProjects)
   const store = reactive({
@@ -99,12 +137,15 @@ function sidebarFixture(activeId = 'visible', fail = false) {
     active: projects.find((p) => p.id === activeId), settings: { show_hidden_projects: true },
     busy: false, ready: true,
     async run(action) { try { await action(); return true } catch { return false } },
+    async activate(id) { store.active = store.projects.find((p) => p.id === id); return true },
   })
   const context = {
-    computed, reactive, ref, t: (key) => key, filterProjects, firstVisibleProject,
+    computed, nextTick, reactive, ref, t: (key) => key, filterProjects, firstVisibleProject,
+    listScrollbarWidth, resolvePinnedEdge,
     dragPayload, parseDragPayload, reorderGroupIds, reorderProjectEntries,
     window: { setTimeout: (fn) => fn() },
     watch: (...args) => { const stop = watch(...args); cleanup.push(stop); return stop },
+    onActivated: (fn) => activated.push(fn),
     onBeforeUnmount: (fn) => cleanup.push(fn),
     ResizeObserver: class {
       targets = []
@@ -126,7 +167,7 @@ function sidebarFixture(activeId = 'visible', fail = false) {
   }
   vm.createContext(context)
   vm.runInContext(sidebarJs, context)
-  return { calls, store, observers, frames, unmount: () => cleanup.forEach((fn) => fn()),
+  return { calls, store, observers, frames, activated, unmount: () => cleanup.forEach((fn) => fn()),
     flushFrames() { const pending = [...frames.values()]; frames.clear(); pending.forEach((fn) => fn()) },
     evaluate: (code) => vm.runInContext(code, context) }
 }
@@ -356,4 +397,128 @@ test('拖拽载荷只接受项目和分组', () => {
   assert.deepEqual(parseDragPayload(dragPayload('project', 'a')), { kind: 'project', id: 'a' })
   assert.deepEqual(parseDragPayload(dragPayload('group', 'g:1')), { kind: 'group', id: 'g:1' })
   for (const raw of ['', 'a', 'file:a', 'project:']) assert.equal(parseDragPayload(raw), null)
+})
+
+test('resolvePinnedEdge detects top, bottom, detached, tolerance, oversized rows, and hidden lists', () => {
+  const list = { top: 100, clientTop: 2, clientHeight: 200, offsetWidth: 260, clientWidth: 252 }
+  assert.equal(resolvePinnedEdge(list, { top: 102, bottom: 152, height: 50 }, true), null)
+  assert.equal(resolvePinnedEdge(list, { top: 101.2, bottom: 151.2, height: 50 }, true), null)
+  assert.equal(resolvePinnedEdge(list, { top: 252, bottom: 302.8, height: 50.8 }, true), null)
+  assert.equal(resolvePinnedEdge(list, { top: 100, bottom: 150, height: 50 }, true), 'top')
+  assert.equal(resolvePinnedEdge(list, { top: 260, bottom: 310, height: 50 }, true), 'bottom')
+  assert.equal(resolvePinnedEdge(list, null, true), 'detached')
+  assert.equal(resolvePinnedEdge(list, { top: 100, bottom: 100, height: 0 }, true), 'detached')
+  assert.equal(resolvePinnedEdge(list, null, false), null)
+  assert.equal(resolvePinnedEdge({ ...list, clientHeight: 0 }, { top: 50, bottom: 100, height: 50 }, true), null)
+  assert.equal(resolvePinnedEdge(list, { top: 102, bottom: 352, height: 250 }, true), null)
+  assert.equal(resolvePinnedEdge(list, { top: 90, bottom: 340, height: 250 }, true), 'top')
+  assert.equal(resolvePinnedEdge(list, { top: 310, bottom: 560, height: 250 }, true), 'bottom')
+  assert.equal(listScrollbarWidth(list), 8)
+  assert.equal(listScrollbarWidth({ offsetWidth: 250, clientWidth: 250 }), 0)
+  assert.equal(listScrollbarWidth(null), 0)
+})
+
+test('Selected project pins to top or bottom when scrolled out and scrolls back on click', async (t) => {
+  const fixture = sidebarFixture('visible')
+  t.after(fixture.unmount)
+  const rows = [
+    { dataset: { projectId: 'visible' }, top: 250, height: 50, shown: true },
+    { dataset: { projectId: 'other' }, top: 310, height: 50, shown: true },
+  ].map((row) => ({
+    ...row,
+    getClientRects() { return this.shown ? [1] : [] },
+    getBoundingClientRect() { const top = this.top - list.scrollTop; return { top, bottom: top + this.height, height: this.height } },
+  }))
+  const list = {
+    scrollTop: 0, scrollLeft: 0, clientTop: 0, clientHeight: 200, offsetWidth: 268, clientWidth: 260,
+    getBoundingClientRect: () => ({ top: 100 }),
+    querySelectorAll: () => rows,
+    contains: (row) => rows.includes(row),
+  }
+  fixture.store.list = list
+  fixture.evaluate('projectList.value = store.list')
+  await nextTick()
+  assert.equal(fixture.evaluate('pinnedEdge.value'), null)
+
+  // Scroll down so the active row moves above the viewport.
+  list.scrollTop = 200
+  fixture.evaluate('onProjectListScroll()')
+  assert.equal(fixture.evaluate('pinnedEdge.value'), 'top')
+  assert.equal(fixture.evaluate('showPinnedProject.value'), true)
+  assert.equal(fixture.evaluate('pinnedOverlayStyle.value?.right'), '8px')
+
+  // Dragging hides the overlay so list drop targets remain unobstructed.
+  fixture.evaluate("dragging.value = { kind: 'project', id: 'other' }")
+  assert.equal(fixture.evaluate('showPinnedProject.value'), false)
+  fixture.evaluate('dragging.value = null')
+  assert.equal(fixture.evaluate('showPinnedProject.value'), true)
+
+  // Wheel scrolling over the top pinned dock forwards scroll deltas back into view.
+  let prevented = false
+  fixture.store.wheel = { deltaY: -60, deltaX: 0, deltaMode: 0, ctrlKey: false, metaKey: false, preventDefault() { prevented = true } }
+  fixture.evaluate('onPinnedWheel(store.wheel)')
+  assert.equal(prevented, true)
+  assert.equal(list.scrollTop, 140)
+  assert.equal(fixture.evaluate('pinnedEdge.value'), null)
+
+  // Scroll up so the active row moves below the viewport, then click the pinned dock to locate it.
+  rows[0].top = 350
+  list.scrollTop = 0
+  fixture.evaluate('onProjectListScroll()')
+  assert.equal(fixture.evaluate('pinnedEdge.value'), 'bottom')
+  await fixture.evaluate('locateActiveProject()')
+  assert.equal(list.scrollTop, 100)
+  assert.equal(fixture.evaluate('pinnedEdge.value'), null)
+})
+
+test('Collapsed or filtered active project detaches above the list and restores visibility on click', async (t) => {
+  const fixture = sidebarFixture('other')
+  t.after(fixture.unmount)
+  const row = {
+    dataset: { projectId: 'other' }, top: 340, height: 50,
+    getClientRects() {
+      const hiddenByCollapse = fixture.evaluate('collapsed.has("b")')
+      const hiddenByFilter = !fixture.evaluate('filteredProjects.value.some((p) => p.id === "other")')
+      return hiddenByCollapse || hiddenByFilter ? [] : [1]
+    },
+    getBoundingClientRect() { const top = this.top - list.scrollTop; return { top, bottom: top + this.height, height: this.height } },
+  }
+  const list = {
+    scrollTop: 0, clientTop: 0, clientHeight: 200, offsetWidth: 260, clientWidth: 260,
+    getBoundingClientRect: () => ({ top: 100 }),
+    querySelectorAll: () => (fixture.evaluate('filteredProjects.value.some((p) => p.id === "other")') ? [row] : []),
+    contains: (target) => target === row,
+  }
+  fixture.store.list = list
+  fixture.evaluate('projectList.value = store.list')
+  await nextTick()
+  assert.equal(fixture.evaluate('pinnedEdge.value'), 'bottom')
+
+  // Collapse group + enable filters that hide 'other' (favorite is false).
+  fixture.evaluate('collapsed.add("b"); search.value = "Alpha"; favoritesOnly.value = true')
+  await nextTick()
+  assert.equal(fixture.evaluate('pinnedEdge.value'), 'detached')
+  assert.equal(fixture.evaluate('pinnedOverlayStyle.value'), undefined)
+  // Detached pinned bar stays visible even during drag since it sits above the scroll list.
+  fixture.evaluate("dragging.value = { kind: 'project', id: 'visible' }")
+  assert.equal(fixture.evaluate('showPinnedProject.value'), true)
+  fixture.evaluate('dragging.value = null')
+
+  // Clicking the detached bar expands the group, clears blocking filters, and scrolls the row into view.
+  await fixture.evaluate('locateActiveProject()')
+  assert.equal(fixture.evaluate('collapsed.has("b")'), false)
+  assert.equal(fixture.evaluate('search.value'), '')
+  assert.equal(fixture.evaluate('favoritesOnly.value'), false)
+  assert.equal(list.scrollTop, 90)
+  assert.equal(fixture.evaluate('pinnedEdge.value'), null)
+
+  // ResizeObserver refreshes pinned edge when viewport shrinks; KeepAlive activation also refreshes.
+  list.clientHeight = 100
+  fixture.observers.find((obs) => !obs.disconnected).notify()
+  fixture.flushFrames()
+  assert.equal(fixture.evaluate('pinnedEdge.value'), 'bottom')
+  list.clientHeight = 200
+  fixture.activated.forEach((fn) => fn())
+  await nextTick()
+  assert.equal(fixture.evaluate('pinnedEdge.value'), null)
 })

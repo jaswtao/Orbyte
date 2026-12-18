@@ -64,6 +64,9 @@ export const terminalApi = {
   readClipboardText: () => invoke<string | null>('read_clipboard_text'),
   writeClipboardText: (text: string) => invoke<void>('write_clipboard_text', { text }),
   saveClipboardImage: () => invoke<string | null>('save_clipboard_image'),
+  environment: () => invoke<{ windowsBuild: number | null; windowsTerminal: boolean }>('terminal_environment'),
+  openWindowsTerminal: (projectId: string, workspaceId: string) =>
+    invoke<void>('open_windows_terminal', { projectId, workspaceId }),
   listLaunchPresets: () => invoke<LaunchPreset[]>('list_launch_presets'),
   exportOutput: (defaultName: string, content: string) => invoke<string | null>('export_terminal_output', { defaultName, content }),
   listAvailableShells: () => invoke<ShellInfo[]>('list_available_shells'),

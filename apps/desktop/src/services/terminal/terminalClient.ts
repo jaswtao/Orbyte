@@ -96,6 +96,7 @@ export class TerminalClient {
   private readonly onVisibilityChange = (): void => {
     if (this.disposed) return
     if (document.visibilityState === 'hidden') { this.cancelDisplayRetry(); return }
+    if (this.visible) this.scheduleResize()
     if (this.displayPaused) void this.resumeDisplay()
   }
   private localDroppedBytes = 0
@@ -103,6 +104,9 @@ export class TerminalClient {
   private readonly output = new OutputQueue(terminalOutputScheduler,
     (data, complete) => this.term.write(data, complete), () => this.visible && document.visibilityState !== 'hidden',
     (discarded, reason) => this.handleOutputDrop(discarded, reason))
+  private displayRecoveries = 0
+  private pendingRedraw = false
+  private redrawRetries = 0
   private lastSize: TerminalSize | null = null
   private readonly observer: ResizeObserver
   private readonly ime: ReturnType<typeof bindTerminalIme>
@@ -228,6 +232,9 @@ export class TerminalClient {
       this.displayRestoredAt = null
       this.output.clear()
       this.displayPaused = false
+      this.displayRecoveries = 0
+      this.pendingRedraw = false
+      this.redrawRetries = 0
       this.localDroppedBytes = 0
       this.backendDroppedBytes = 0
       this.notifyDisplay()
@@ -293,6 +300,19 @@ export class TerminalClient {
 
   focus(): void {
     this.term.focus()
+  }
+
+  diagnostics() {
+    const { buffer, modes, options, cols, rows } = this.term
+    return {
+      windowsBuild: options.windowsPty?.buildNumber,
+      cols, rows, buffer: buffer.active.type, scrollback: options.scrollback,
+      baseY: buffer.active.baseY, viewportY: buffer.active.viewportY,
+      normalBaseY: buffer.normal.baseY, mouseTracking: modes.mouseTrackingMode,
+      connection: this.connection, displayPaused: this.displayPaused,
+      displayRecoveries: this.displayRecoveries,
+      droppedBytes: this.localDroppedBytes + this.backendDroppedBytes,
+    }
   }
 
   reset(): void {
@@ -416,13 +436,22 @@ export class TerminalClient {
     try {
       await this.pauseRequest
       if (this.disposed || this.displayEpoch !== epoch || this.terminalId !== terminalId || this.operationPaused || this.status.state !== 'running') return
-      // Isolate discarded output before resetting the screen and its IME anchor.
+      // Detach stale frames before queuing the repaint boundary.
       this.activeChannel = null
       this.pendingChannel = null
       this.output.clear()
+      // Cancel an unfinished escape sequence, restore G0/edit modes, attributes and
+      // margins, then clear only the viewport. RIS would also discard scrollback and exit alt mode.
+      try {
+        this.term.write('\x18\x1b(B\x1b[0m\x1b[4l\x1b[?6l\x1b[?7h\x1b[r\x1b[H\x1b[2J')
+      } catch {
+        this.diagnostic('output_error')
+        return
+      }
       this.displayPaused = false
-      this.term.reset()
-      // reset leaves a blank frame behind; drop that comparison and wait for the program to repaint before comparing with the pre-pause text.
+      this.displayRecoveries++
+      this.pendingRedraw = true
+      this.redrawRetries = 0
       this.cancelContentCheck()
       this.ime.recover()
       this.recovery.reset()
@@ -547,8 +576,12 @@ export class TerminalClient {
       if (size) {
         // Only a cleared display needs the program to repaint. A fault reconnect keeps
         // its content, and nudging a TUI would trigger an avoidable full redraw.
-        await withTimeout(terminalApi.resizeTerminal(terminalId, size, nudge))
+        this.fit.fit()
+        await withTimeout(terminalApi.resizeTerminal(terminalId, size, nudge || this.pendingRedraw))
         if (cancelled() || this.status.state !== 'running') return
+        this.pendingRedraw = false
+        this.redrawRetries = 0
+        this.lastSize = size
       }
       await withTimeout(parsed)
       if (cancelled() || this.status.state !== 'running') return
@@ -571,6 +604,7 @@ export class TerminalClient {
         this.setConnection(this.status.state === 'running' ? 'disconnected' : 'connected')
       }
       this.reconnecting = false
+      this.scheduleResize()
       this.syncInput()
       // A visibility change during the reconnect skips resumeDisplay; keep the retry chain alive.
       this.scheduleDisplayRetry()
@@ -691,8 +725,23 @@ export class TerminalClient {
     if (!size) return
     this.fit.fit()
     if (this.terminalId === null) return
-    if (this.lastSize && this.lastSize.cols === size.cols && this.lastSize.rows === size.rows) return
+    const redraw = this.pendingRedraw
+    if (!redraw && this.lastSize && this.lastSize.cols === size.cols && this.lastSize.rows === size.rows) return
+    const terminalId = this.terminalId
     this.lastSize = size
-    terminalApi.resizeTerminal(this.terminalId, size).catch(() => undefined)
+    terminalApi.resizeTerminal(terminalId, size, redraw).then(() => {
+      if (this.terminalId === terminalId && this.lastSize === size && redraw) {
+        this.pendingRedraw = false
+        this.redrawRetries = 0
+      }
+    }).catch(() => {
+      if (this.terminalId === terminalId && this.lastSize === size) {
+        this.lastSize = null
+        if (redraw && this.pendingRedraw && !this.disposed && this.status.state === 'running' && this.redrawRetries < 3) {
+          this.redrawRetries++
+          this.scheduleResize()
+        }
+      }
+    })
   }
 }

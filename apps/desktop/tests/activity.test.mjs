@@ -159,6 +159,27 @@ for (const alternate of [false, true]) {
     assert.equal(f.detector.unread, true)
   })
 
+  test(`Codex quota notice spacing and hard wraps preserve read replies (${alternate ? 'alternate' : 'normal'})`, async (t) => {
+    const f = contentFixture(t)
+    f.term.resize(100, 12)
+    if (alternate) await f.write('\x1b[?1049h')
+    const notice = '⚠Heads up, you have less than 50% of your 5h limit left. Run /status for a breakdown.'
+    const paint = async (text) => {
+      await f.write(`\x1b[2J\x1b[H${text}`)
+      f.changed()
+      return f.detector.unread
+    }
+    await paint('Answer: 42')
+    f.detector.markRead()
+    for (const warning of [notice, notice.replace(' Run', '  Run'), notice.replace(' Run', '\u00a0Run'),
+      notice.replace(' your', '\r\n  your').replace(' Run', '\r\n  Run')]) {
+      assert.equal(await paint(`Answer: 42\r\n\r\n${warning}`), false)
+      assert.equal(await paint(`${warning}\r\n\r\nAnswer: 42`), false)
+    }
+    assert.equal(await paint(`${notice}\r\n\r\nAnswer: 43`), true)
+    assert.equal(await paint(`Answer: 42\r\n${notice} More details`), true)
+  })
+
   test(`Codex 0.174 quota notices and idle UI do not set unread (${alternate ? 'alternate' : 'normal'})`, async (t) => {
     const f = contentFixture(t)
     f.term.resize(138, 42)
@@ -313,17 +334,30 @@ test('空闲终端的光标、颜色、标题及相同内容重绘不触发未�
   assert.equal(f.changed(), false)
 })
 
-test('后台分批清屏重绘恢复已读内容后撤销未读', async (t) => {
+test('后台清屏及重绘已读内容不触发未读', async (t) => {
   const f = contentFixture(t)
   await f.write('Codex waiting for input')
   f.changed()
   f.detector.markRead()
   await f.write('\x1b[2J\x1b[H')
-  f.changed()
-  assert.equal(f.detector.unread, true)
+  assert.equal(f.changed(), true)
+  assert.equal(f.detector.unread, false)
   await f.write('Codex waiting for input')
   f.changed()
   assert.equal(f.detector.unread, false)
+})
+
+test('clearing the viewport keeps read history quiet and new output detectable', async (t) => {
+  const f = contentFixture(t)
+  await f.write('history\r\n' + 'row\r\n'.repeat(4) + 'Cursor')
+  f.changed()
+  f.detector.markRead()
+  await f.write('\x1b[2J\x1b[H')
+  assert.equal(f.changed(), true)
+  assert.equal(f.detector.unread, false)
+  await f.write('new reply')
+  f.changed()
+  assert.equal(f.detector.unread, true)
 })
 
 test('未读与最后已读内容比较，重复检查不会吞掉真实输出', async (t) => {

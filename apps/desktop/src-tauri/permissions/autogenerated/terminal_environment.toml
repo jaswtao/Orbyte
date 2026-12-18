@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-environment"
+description = "Enables the terminal_environment command without any pre-configured scope."
+commands.allow = ["terminal_environment"]
+
+[[permission]]
+identifier = "deny-terminal-environment"
+description = "Denies the terminal_environment command without any pre-configured scope."
+commands.deny = ["terminal_environment"]

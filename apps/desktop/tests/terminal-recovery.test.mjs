@@ -41,7 +41,7 @@ const clientSource = ts.transpileModule(await readFile(new URL('../src/services/
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 
-function clientFixture(t, events = {}, clock = { setTimeout, clearTimeout, performance }, realTerminal = false) {
+function clientFixture(t, events = {}, clock = { setTimeout, clearTimeout, performance }, realTerminal = false, options = {}) {
   const callbacks = new Map()
   let next = 0
   const previous = globalThis.window
@@ -63,7 +63,7 @@ function clientFixture(t, events = {}, clock = { setTimeout, clearTimeout, perfo
     loadAddon() {} open() {} onResize() {} onData(callback) { this.data = callback }
     onWriteParsed(callback) { this.parsedHandlers.push(callback) }
     emitWriteParsed() { for (const handler of this.parsedHandlers) handler() }
-    write(data, callback) { if (this.failWrite) throw new Error('parser failed'); this.writes.push(new TextDecoder().decode(data)); callback?.() }
+    write(data, callback) { if (this.failWrite) throw new Error('parser failed'); this.writes.push(typeof data === 'string' ? data : new TextDecoder().decode(data)); callback?.() }
     dispose() {} reset() {}
   }
   // Use the actual parser and buffers, with only layout and rendering events simulated.
@@ -110,7 +110,7 @@ function clientFixture(t, events = {}, clock = { setTimeout, clearTimeout, perfo
     },
   })
   const container = { dataset: {}, offsetWidth: 0, offsetHeight: 0, contains: () => false }
-  const client = new exports.TerminalClient(container, {}, { onStatus: (status) => statuses.push(status), onOutput: (unread) => outputActivity.push(unread), onDisplay: (paused, bytes) => displays.push({ paused, bytes }), ...events })
+  const client = new exports.TerminalClient(container, options, { onStatus: (status) => statuses.push(status), onOutput: (unread) => outputActivity.push(unread), onDisplay: (paused, bytes) => displays.push({ paused, bytes }), ...events })
   const channel = client.createChannel()
   client.attach('session')
   let index = 0
@@ -239,7 +239,7 @@ test('终端回传恢复已读内容的状态，真实输出保持未读直到�
   f.client.markContentRead()
   text = ''
   f.client.flushContentActivity()
-  assert.equal(f.outputActivity.at(-1), true)
+  assert.equal(f.outputActivity.at(-1), false)
   text = 'Codex waiting for input'
   f.client.flushContentActivity()
   assert.equal(f.outputActivity.at(-1), false)
@@ -411,6 +411,51 @@ function displayClock() {
   }
 }
 
+test('local workspace passes the Windows build to xterm and keeps history on vertical growth', async (t) => {
+  const view = await readFile(new URL('../src/components/workspace/WorkspaceView.vue', import.meta.url), 'utf8')
+  const source = view.slice(view.indexOf('function newEntry()'), view.indexOf('function tabEntries('))
+  const environment = { value: { windowsBuild: 26300 } }
+  const props = { settings: { scrollback: 5000 }, registry: { create: options => options } }
+  const create = vm.runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }) + '\nnewEntry', { environment, props, error() {} })
+  const f = clientFixture(t, {}, undefined, true, create())
+  const term = f.client.term
+  await new Promise(resolve => term.write('history\r\n'.repeat(30), resolve))
+  assert.equal(f.client.diagnostics().windowsBuild, 26300)
+  assert.equal(term.buffer.active.baseY, 7)
+  term.resize(80, 34)
+  assert.equal(term.buffer.active.baseY, 7)
+  environment.value.windowsBuild = null
+  assert.equal(create().windowsPty, undefined)
+})
+
+test('display recovery preserves normal history and active buffer mode', async (t) => {
+  const f = clientFixture(t, {}, undefined, true)
+  f.client.updateStatus({ state: 'running' })
+  const term = f.client.term
+  await new Promise(resolve => term.write('history\r\n'.repeat(60), resolve))
+  const before = term.buffer.normal.baseY
+  assert.ok(before > 0)
+  f.api.listTerminalSessions = async () => [{ terminalId: f.client.id, status: { state: 'running' } }]
+  f.api.subscribeTerminal = async (_, channel) => {
+    channel.onmessage(outputFrame(2, '{"state":"running"}'))
+    channel.onmessage(outputFrame(1, 'fresh redraw'))
+  }
+  for (const mode of ['normal', 'alternate']) {
+    if (mode === 'alternate') await new Promise(resolve => term.write('\x1b[?1049h', resolve))
+    // Simulate discarded output that left G0 in DEC line-drawing charset.
+    await new Promise(resolve => term.write('\x1b(0', resolve))
+    f.client.pauseDisplay(42)
+    f.client.term.writes.length = 0
+    await f.client.resumeDisplay()
+    await waitForOutput(f, 'fresh redraw')
+    assert.equal(term.buffer.active.type, mode)
+    assert.equal(term.buffer.normal.baseY, before)
+    assert.equal(term.buffer.normal.getLine(0).translateToString(true), 'history')
+    assert.equal(term.buffer.active.getLine(term.buffer.active.baseY).translateToString(true), 'fresh redraw')
+    assert.equal(f.client.diagnostics().buffer, mode)
+  }
+})
+
 function automaticDisplayFixture(t) {
   const clock = displayClock()
   const f = clientFixture(t, {}, clock)
@@ -486,6 +531,112 @@ test('resuming a paused display asks the program to repaint once', async (t) => 
   await flush()
   assert.deepEqual(nudges.filter((item) => item[3] === true), [['session', 80, 24, true]])
   assert.equal(f.displays.at(-1).paused, false)
+})
+
+test('a background recovery defers its repaint until the pane becomes visible', async (t) => {
+  const f = automaticDisplayFixture(t)
+  const nudges = []
+  f.api.resizeTerminal = async (_, size, nudge) => nudges.push(nudge)
+  f.client.setVisible(false)
+  f.client.pauseDisplay(42)
+  await f.client.resumeDisplay()
+  assert.deepEqual(nudges, [])
+  f.container.offsetWidth = 800
+  f.container.offsetHeight = 600
+  f.client.setVisible(true)
+  f.clock.advance(100)
+  await flush()
+  f.client.refreshSize()
+  f.clock.advance(100)
+  assert.deepEqual(nudges, [true])
+})
+
+test('failed deferred redraw retries and bypasses same-size deduplication while pending', async (t) => {
+  const f = automaticDisplayFixture(t)
+  const calls = []
+  f.api.resizeTerminal = async (_, size, nudge) => {
+    calls.push({ cols: size.cols, rows: size.rows, nudge })
+    if (calls.length === 1) throw new Error('transient resize failure')
+  }
+  f.client.setVisible(false)
+  f.client.pauseDisplay(42)
+  await f.client.resumeDisplay()
+  f.container.offsetWidth = 800
+  f.container.offsetHeight = 600
+  f.client.setVisible(true)
+  f.clock.advance(100)
+  await flush()
+  // The first deferred redraw failed and scheduled a retry.
+  f.clock.advance(100)
+  await flush()
+  assert.deepEqual(calls, [
+    { cols: 80, rows: 24, nudge: true },
+    { cols: 80, rows: 24, nudge: true },
+  ])
+  // Once succeeded, same-size refreshes do not re-nudge.
+  f.client.refreshSize()
+  f.clock.advance(100)
+  await flush()
+  assert.equal(calls.length, 2)
+})
+
+test('workspace diagnostics dialog summarizes buffer mode, blocks shortcuts, and closes on tab or project change', async () => {
+  const view = await readFile(new URL('../src/components/workspace/WorkspaceView.vue', import.meta.url), 'utf8')
+  const showSource = view.slice(view.indexOf('function showDiagnostics('), view.indexOf('async function start('))
+  const keydownSource = view.slice(view.indexOf('function keydown('), view.indexOf('watch(() => props.active'))
+  const watchActiveLine = view.slice(view.indexOf('watch(() => props.active'), view.indexOf('watch(() => [props.active, ready.value]'))
+
+  let buffer = 'normal'
+  let created = 0
+  const watchers = []
+  const diagnostics = { value: null }
+  const tabMenu = { value: { id: 'tab-1' } }
+  const layout = { value: { activeTabId: 'tab-1', tabs: [{ id: 'tab-1' }, { id: 'tab-2' }] } }
+  const props = {
+    active: true,
+    shortcutsBlocked: false,
+    settings: { shortcuts: {} },
+    registry: {
+      byConfig: new Map([
+        ['term-1', { client: { diagnostics: () => ({ buffer, baseY: 120, viewportY: 45, cols: 80, rows: 24 }) } }],
+      ]),
+    },
+  }
+  const configs = new Map([['term-1', { shellType: 'powershell' }]])
+  const ctx = vm.createContext({
+    props, configs, diagnostics, tabMenu, layout,
+    confirmation: { value: null }, rename: { value: null }, quickOpen: { value: null },
+    t: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key,
+    matchShortcut: () => 'newTerminal',
+    create: () => { created++ },
+    activate: () => {},
+    watch: (source, cb) => watchers.push({ source, cb }),
+  })
+  vm.runInContext(
+    ts.transpile(`${showSource}\n${keydownSource}\n${watchActiveLine}`, { target: ts.ScriptTarget.ES2022 }),
+    ctx,
+  )
+
+  vm.runInContext("showDiagnostics('term-1')", ctx)
+  assert.equal(diagnostics.value.summary, 'pane.scrollSummary:{"lines":120,"above":45}')
+  assert.equal(JSON.parse(diagnostics.value.details).shell, 'powershell')
+
+  // Workspace shortcuts are blocked while diagnostics modal is open.
+  vm.runInContext('keydown({ key: "t", preventDefault() {}, stopPropagation() {} })', ctx)
+  assert.equal(created, 0)
+
+  // Switching tabs closes the diagnostics dialog.
+  layout.value.activeTabId = 'tab-2'
+  watchers[1].cb('tab-2')
+  assert.equal(diagnostics.value, null)
+
+  // Alternate screen reports the alt-screen summary; deactivating the workspace closes it.
+  buffer = 'alternate'
+  vm.runInContext("showDiagnostics('term-1')", ctx)
+  assert.equal(diagnostics.value.summary, 'pane.altScreen')
+  props.active = false
+  watchers[0].cb(false)
+  assert.equal(diagnostics.value, null)
 })
 
 test('hiding the window cancels a pending display retry', async (t) => {
@@ -1016,7 +1167,7 @@ function loadRegistry(terminalApi) {
   return exports.TerminalRegistry
 }
 
-test('会话查询失败会记到每个会话，且失败后仍可再次查询', async () => {
+test('one failure report per session list request with retries enabled', async () => {
   const reports = []
   const TerminalRegistry = loadRegistry({ async listTerminalSessions() { throw new Error('down') } })
   const registry = new TerminalRegistry(() => 'dark', () => ({}))
@@ -1024,10 +1175,10 @@ test('会话查询失败会记到每个会话，且失败后仍可再次查询',
     registry.byConfig.set(id, { client: { id, reportPollFailed() { reports.push(id) } } })
   }
   await registry.syncSessions()
-  assert.deepEqual(reports, ['a', 'b'])
+  assert.deepEqual(reports, ['a'])
   reports.length = 0
   await registry.syncSessions()
-  assert.deepEqual(reports, ['a', 'b'])
+  assert.deepEqual(reports, ['a'])
 })
 
 test('挂起的会话查询不阻止下一次，过期结果不会覆盖新状态', async () => {

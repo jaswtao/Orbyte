@@ -194,6 +194,8 @@ pub fn run() {
             commands::clipboard::write_clipboard_text,
             commands::clipboard::save_clipboard_image,
             commands::terminal::list_launch_presets,
+            commands::terminal::terminal_environment,
+            commands::terminal::open_windows_terminal,
             commands::terminal::report_terminal_diagnostic,
             commands::export::export_terminal_output,
             commands::git::git_available,

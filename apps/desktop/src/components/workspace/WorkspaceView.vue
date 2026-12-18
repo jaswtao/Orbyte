@@ -35,6 +35,7 @@ const layout = ref<Layout>(emptyLayout())
 const configs = new Map<string, TerminalConfig>()
 const shells = ref<ShellInfo[]>([])
 const presets = ref<LaunchPreset[]>([])
+const environment = ref<Awaited<ReturnType<typeof terminalApi.environment>>>()
 const git = useGit()
 const shell = ref<ShellType>(props.settings.default_shell)
 watch(() => props.settings.default_shell, (value) => { shell.value = value })
@@ -45,6 +46,7 @@ const focused = ref<string | null>(null)
 const activeTab = computed(() => layout.value.tabs.find((t) => t.id === layout.value.activeTabId))
 const addMenu = computed<DropdownOption[]>(() => [
   ...shells.value.map((s) => ({ label: shellLabel(s), key: s.shellType, disabled: busy.value || !ready.value || !s.available })),
+  ...(environment.value?.windowsTerminal ? [{ key: 'windows-terminal', label: t('workspace.windowsTerminal'), disabled: busy.value || !ready.value }] : []),
   { type: 'divider', key: 'ai-divider' },
   { type: 'group', key: 'ai', label: t('workspace.aiCli'), children: presets.value.map((p) => ({ key: p.preset, label: presetLabel(p), disabled: busy.value || !ready.value || !p.available || !shells.value.some((s) => s.shellType === 'powershell' && s.available) })) },
   { type: 'divider', key: 'divider' },
@@ -61,6 +63,7 @@ const tabMenuOptions = computed<DropdownOption[]>(() => [{ key: 'rename', label:
 watch(rename, (value) => { if (value) void nextTick(() => { renameInput.value?.focus(); renameInput.value?.select() }) })
 const confirmation = ref<{ text: string; action: () => Promise<void>; dirtyIds: string[] } | null>(null)
 const confirmSaving = ref(false)
+const diagnostics = ref<{ summary: string; details: string } | null>(null)
 let disposed = false
 let ratioTimer: ReturnType<typeof setTimeout> | undefined
 let saves: Promise<void> = Promise.resolve()
@@ -94,7 +97,7 @@ function refresh() {
   }
 }
 function restoreFocus(preferTerminal = false) {
-  if (disposed || !ready.value || !props.active || props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value || tabMenu.value) return
+  if (disposed || !ready.value || !props.active || props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value || tabMenu.value || diagnostics.value) return
   if (Array.from(props.editors.entries.values()).some((entry) => entry.dialog)) return
   const panes = (activeTab.value ? leaves(activeTab.value.root) : []).filter((leaf) => !preferTerminal || leaf.type === 'terminal')
   const pane = panes.find((leaf) => (leaf.type === 'terminal' ? leaf.terminalConfigId : leaf.id) === focused.value) ?? panes[0]
@@ -107,7 +110,10 @@ function focusTerminal() {
   if (document.hasFocus()) restoreFocus(true)
 }
 function newEntry() {
-  const entry = props.registry.create({ fontFamily: props.settings.font_family, fontSize: props.settings.font_size, scrollback: props.settings.scrollback }, error, (duration, exitCode) => {
+  const buildNumber = environment.value?.windowsBuild
+  const entry = props.registry.create({
+    windowsPty: buildNumber ? { backend: 'conpty', buildNumber } : undefined,
+    fontFamily: props.settings.font_family, fontSize: props.settings.font_size, scrollback: props.settings.scrollback }, error, (duration, exitCode) => {
     git.schedule(props.project.id)
     const threshold = props.settings.notify_command_seconds
     const tab = tabForEntry(entry)
@@ -149,6 +155,14 @@ async function exportOutput(id: string) {
   try { await terminalApi.exportOutput(outputFilename(props.project.name, tabForEntry(entry)?.title ?? t('workspace.terminal')), exportBuffer(entry.client.term.buffer.active)) }
   catch (reason) { error(reason) }
 }
+function showDiagnostics(id: string) {
+  const entry = props.registry.byConfig.get(id)
+  if (!entry) return
+  const snapshot = entry.client.diagnostics()
+  const summary = snapshot.buffer === 'alternate' ? t('pane.altScreen')
+    : t('pane.scrollSummary', { lines: snapshot.baseY, above: snapshot.viewportY })
+  diagnostics.value = { summary, details: JSON.stringify({ shell: configs.get(id)?.shellType, ...snapshot }, null, 2) }
+}
 async function start(id: string) {
   const entry = props.registry.byConfig.get(id)
   if (!entry || entry.status.state === 'running') return
@@ -187,10 +201,11 @@ async function load() {
   failed.value = false
   try {
     const next = await workspaceApi.load(props.project.workspaceId)
-    const [stored, sessions, available, launchPresets] = await Promise.all([
-      terminalApi.listTerminalConfigs(props.project.workspaceId), terminalApi.listTerminalSessions(), terminalApi.listAvailableShells(), terminalApi.listLaunchPresets(),
+    const [stored, sessions, available, launchPresets, platform] = await Promise.all([
+      terminalApi.listTerminalConfigs(props.project.workspaceId), terminalApi.listTerminalSessions(), terminalApi.listAvailableShells(), terminalApi.listLaunchPresets(), terminalApi.environment(),
     ])
     if (disposed) return
+    environment.value = platform
     shells.value = available
     presets.value = launchPresets
     for (const config of stored) {
@@ -386,6 +401,7 @@ function onAddSelect(key: string) {
   if (key === 'recover-drafts') { emit('recoverDrafts'); return }
   if (busy.value || !ready.value) return
   if (key === 'codex' || key === 'claude-code') { if (presets.value.some((p) => p.preset === key && p.available)) void create(undefined, 'powershell', key) }
+  else if (key === 'windows-terminal') void perform(() => terminalApi.openWindowsTerminal(props.project.id, props.project.workspaceId))
   else if (key === 'open-file') chooseFile()
   else if (key === 'open-file-horizontal' || key === 'open-file-vertical') {
     if (activeTab.value && focused.value) chooseFile(key === 'open-file-horizontal' ? 'horizontal' : 'vertical')
@@ -418,7 +434,7 @@ async function renamed(from: string, to: string) {
   })
 }
 function renameActiveTab(): boolean {
-  if (disposed || !props.active || !ready.value || busy.value || props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value || tabMenu.value || !activeTab.value) return false
+  if (disposed || !props.active || !ready.value || busy.value || props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value || tabMenu.value || diagnostics.value || !activeTab.value) return false
   if (Array.from(props.editors.entries.values()).some((entry) => entry.dialog)) return false
   rename.value = { id: activeTab.value.id, title: activeTab.value.title }
   return true
@@ -458,7 +474,7 @@ function keydown(event: KeyboardEvent) {
     event.stopPropagation()
     return
   }
-  if (props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value) return
+  if (props.shortcutsBlocked || confirmation.value || rename.value || quickOpen.value || diagnostics.value) return
   const command = matchShortcut(event, props.settings.shortcuts, ['workspace'])
   if (!command) return
   event.preventDefault()
@@ -475,7 +491,8 @@ function keydown(event: KeyboardEvent) {
   else if (command === 'splitHorizontal') void create('horizontal')
   else if (command === 'splitVertical') void create('vertical')
 }
-watch(() => props.active, (active) => { if (!active) tabMenu.value = null; void activate() }, { flush: 'post' })
+watch(() => props.active, (active) => { if (!active) { tabMenu.value = null; diagnostics.value = null } void activate() }, { flush: 'post' })
+watch(() => layout.value.activeTabId, () => { diagnostics.value = null })
 watch(() => [props.active, ready.value], async (_, previous) => {
   if (!props.active || !ready.value) return
   // 等待窗格挂载及可见性更新，再恢复输入焦点；异步返回后重新检查激活状态。
@@ -522,7 +539,7 @@ onBeforeUnmount(() => {
     <p v-if="!ready" class="workspace-message">{{ failed ? t('workspace.loadFailed') : t('workspace.restoring') }} <NButton v-if="failed" @click="load">{{ t('common.retry') }}</NButton></p>
     <div v-else-if="!layout.tabs.length" class="workspace-message"><UiIcon name="terminal" :size="32" /><h2>{{ t('workspace.emptyTitle') }}</h2><p>{{ t('workspace.emptyBody') }}</p><NButton :disabled="busy" @click="create()">{{ t('workspace.newTerminal') }}</NButton><p>{{ t('workspace.emptyHints', { terminal: hint('newTerminal'), file: hint('openFile') }) }}</p></div>
     <div v-for="tab in layout.tabs" v-show="tab.id === layout.activeTabId" :key="tab.id" class="tab-content">
-      <LayoutPane :node="tab.root" :path="[]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="active && tab.id === layout.activeTabId" @focus="focused = $event" @close="closePane" @restart="(id) => perform(() => start(id))" @stop="stop" @export="exportOutput" @ratio="(path, value) => ratio(tab.id, path, value)" />
+      <LayoutPane :node="tab.root" :path="[]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="active && tab.id === layout.activeTabId" @focus="focused = $event" @close="closePane" @restart="(id) => perform(() => start(id))" @stop="stop" @export="exportOutput" @diagnostics="showDiagnostics" @ratio="(path, value) => ratio(tab.id, path, value)" />
     </div>
     <QuickOpen v-model:show="quickOpen" :project-id="project.id" :include-ignored="includeIgnored" @open="(path) => openFile(path, openDirection)" @error="error" />
     <NModal :show="!!confirmation" preset="card" :title="t('workspace.confirmClose')" class="form-modal" @update:show="(show) => { if (!show && !confirmSaving) confirmation = null }">
@@ -533,6 +550,10 @@ onBeforeUnmount(() => {
     <NModal :show="!!rename" preset="card" :title="t('workspace.rename')" class="form-modal" @update:show="(show) => { if (!show) rename = null }">
       <NInput v-if="rename" ref="renameInput" v-model:value="rename.title" :maxlength="100" :placeholder="t('workspace.tabTitle')" @keydown.enter.prevent="saveRename" />
       <div class="dialog-actions"><NButton @click="rename = null">{{ t('common.cancel') }}</NButton><NButton :disabled="busy || !rename?.title.trim()" @click="saveRename">{{ t('common.save') }}</NButton></div>
+    </NModal>
+    <NModal :show="!!diagnostics" preset="card" :title="t('pane.diagnostics')" class="form-modal" @update:show="(show) => { if (!show) diagnostics = null }">
+      <p>{{ diagnostics?.summary }}</p>
+      <pre style="user-select: text; overflow: auto">{{ diagnostics?.details }}</pre>
     </NModal>
   </section>
 </template>

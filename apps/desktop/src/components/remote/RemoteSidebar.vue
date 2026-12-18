@@ -1,12 +1,13 @@
 <!-- Author: jaswtao · Date: 2026-10-31 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, NModal } from 'naive-ui'
 import ConnectionManager from './ConnectionManager.vue'
 import ProjectContextMenu from '../sidebar/ProjectContextMenu.vue'
 import UiIcon from '../UiIcon.vue'
 import { useRemote } from '../../stores/remote'
 import { remoteApi, type RemoteProject } from '../../services/remoteApi'
+import { listScrollbarWidth, resolvePinnedEdge, type PinnedEdge } from '../../services/sidebar/pinnedActive'
 import { copyName, t } from '../../i18n'
 import './remote.css'
 
@@ -20,6 +21,18 @@ const name = ref('')
 const deleting = ref<RemoteProject | null>(null)
 const busy = ref(false)
 const projectList = ref<HTMLElement>()
+const projectListContent = ref<HTMLElement>()
+const activeProject = computed(() => remote.projects.find((item) => item.id === remote.activeProjectId) ?? null)
+const pinnedEdge = ref<PinnedEdge>(null)
+const pinnedScrollbarWidth = ref(0)
+const showPinnedProject = computed(() => !!activeProject.value && !!pinnedEdge.value)
+const pinnedOverlayStyle = computed(() =>
+  pinnedEdge.value && pinnedEdge.value !== 'detached' && pinnedScrollbarWidth.value > 0
+    ? { right: `${pinnedScrollbarWidth.value}px` }
+    : undefined,
+)
+let pinnedObserver: ResizeObserver | undefined
+let pinnedFrame: number | undefined
 const contextMenu = ref<{ id: string; x: number; y: number } | null>(null)
 const menuOptions = computed(() => [
   { key: 'rename', label: t('remote.renameProject'), disabled: busy.value },
@@ -79,6 +92,83 @@ async function remove() {
   } catch (reason) { fail(reason) }
   finally { busy.value = false }
 }
+function updatePinnedEdge() {
+  const list = projectList.value
+  const active = activeProject.value
+  if (!list || !active) {
+    pinnedEdge.value = null
+    pinnedScrollbarWidth.value = 0
+    return
+  }
+  const listRect = list.getBoundingClientRect()
+  const row = Array.from(list.querySelectorAll<HTMLElement>('.remote-project')).find((element) => element.dataset.projectId === active.id) ?? null
+  const rowRect = row && row.getClientRects().length ? row.getBoundingClientRect() : null
+  pinnedScrollbarWidth.value = listScrollbarWidth(list)
+  pinnedEdge.value = resolvePinnedEdge(
+    { top: listRect.top, clientTop: list.clientTop, clientHeight: list.clientHeight },
+    rowRect,
+    true,
+  )
+}
+function schedulePinnedEdgeUpdate() {
+  if (pinnedFrame !== undefined) return
+  pinnedFrame = requestAnimationFrame(() => {
+    pinnedFrame = undefined
+    updatePinnedEdge()
+  })
+}
+function stopPinnedObserver() {
+  pinnedObserver?.disconnect()
+  pinnedObserver = undefined
+  if (pinnedFrame !== undefined) cancelAnimationFrame(pinnedFrame)
+  pinnedFrame = undefined
+}
+function onPinnedWheel(event: WheelEvent) {
+  const list = projectList.value
+  if (!list || pinnedEdge.value === 'detached' || event.ctrlKey || event.metaKey) return
+  if (!event.deltaY && !event.deltaX) return
+  // Forward wheel events over the edge overlay so scrolling never stalls under the cursor.
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientHeight : 1
+  const nextTop = list.scrollTop + event.deltaY * scale
+  const nextLeft = (list.scrollLeft ?? 0) + event.deltaX * scale
+  if (nextTop !== list.scrollTop || nextLeft !== (list.scrollLeft ?? 0)) {
+    event.preventDefault()
+    list.scrollTop = nextTop
+    if (typeof list.scrollLeft === 'number') list.scrollLeft = nextLeft
+    updatePinnedEdge()
+  }
+}
+function selectRemoteProject(id: string) {
+  remote.selectProject(id)
+  void nextTick(() => {
+    revealProject(id)
+    updatePinnedEdge()
+  })
+}
+function locateActiveProject() {
+  if (!activeProject.value) return
+  revealProject(activeProject.value.id)
+  updatePinnedEdge()
+}
+watch([projectList, projectListContent], ([list, content]) => {
+  stopPinnedObserver()
+  if (!list) {
+    pinnedEdge.value = null
+    pinnedScrollbarWidth.value = 0
+    return
+  }
+  const observer = new ResizeObserver(schedulePinnedEdgeUpdate)
+  pinnedObserver = observer
+  observer.observe(list)
+  if (content) observer.observe(content, { box: 'border-box' })
+  updatePinnedEdge()
+}, { flush: 'post' })
+watch(
+  () => [remote.activeProjectId ?? '', remote.projects.map((project) => project.id).join(',')],
+  () => { updatePinnedEdge() },
+  { flush: 'post' },
+)
+onBeforeUnmount(stopPinnedObserver)
 function revealProject(id: string) {
   const row = Array.from(projectList.value?.querySelectorAll<HTMLElement>('.remote-project') ?? []).find((element) => element.dataset.projectId === id)
   row?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -94,16 +184,38 @@ onMounted(reload)
       <button class="sidebar-action" type="button" :title="t('remote.manageConnections')" :aria-label="t('remote.manageConnections')" @click="manager = true"><UiIcon name="link" :size="16" /></button>
     </div>
     <p v-if="!remote.projects.length" class="remote-empty">{{ t('remote.noProjects') }}</p>
-    <div ref="projectList" class="project-list" role="list">
-      <div v-for="project in remote.projects" :key="project.id" :data-project-id="project.id" class="remote-project" :class="{ active: project.id === remote.activeProjectId }" role="listitem" @contextmenu.prevent.stop="openMenu($event, project)">
-        <button class="remote-project-select" :aria-pressed="project.id === remote.activeProjectId" @click="remote.selectProject(project.id)">
-          <UiIcon name="terminal" :size="16" class="remote-project-icon" />
-          <span class="remote-project-title">
-            <span class="remote-project-name">{{ project.name }}</span>
-            <small class="remote-project-meta">{{ t('remote.terminalCount', { count: remote.terminalCounts.get(project.id) ?? project.terminalCount ?? 0 }) }}</small>
-          </span>
-        </button>
-        <button class="remote-project-menu" type="button" :disabled="busy" :title="t('remote.projectActions')" :aria-label="t('remote.projectActions')" aria-haspopup="menu" @click.stop="openMenu($event, project)"><UiIcon name="ellipsis" :size="15" /></button>
+    <div class="project-list-wrap">
+      <div
+        v-if="showPinnedProject && activeProject"
+        class="pinned-project-dock remote-pinned-dock"
+        :class="pinnedEdge === 'detached' ? 'is-detached' : pinnedEdge === 'top' ? 'is-top' : 'is-bottom'"
+        :style="pinnedOverlayStyle"
+        @wheel="onPinnedWheel"
+      >
+        <div :data-project-id="activeProject.id" class="remote-project active" @contextmenu.prevent.stop="openMenu($event, activeProject)">
+          <button class="remote-project-select" type="button" :aria-pressed="true" :title="t('sidebar.locateActiveProject')" @click="locateActiveProject">
+            <UiIcon name="terminal" :size="16" class="remote-project-icon" />
+            <span class="remote-project-title">
+              <span class="remote-project-name">{{ activeProject.name }}</span>
+              <small class="remote-project-meta">{{ t('remote.terminalCount', { count: remote.terminalCounts.get(activeProject.id) ?? activeProject.terminalCount ?? 0 }) }}</small>
+            </span>
+          </button>
+          <button class="remote-project-menu" type="button" :disabled="busy" :title="t('remote.projectActions')" :aria-label="t('remote.projectActions')" aria-haspopup="menu" @click.stop="openMenu($event, activeProject)"><UiIcon name="ellipsis" :size="15" /></button>
+        </div>
+      </div>
+      <div ref="projectList" class="project-list" @scroll.passive="updatePinnedEdge">
+        <div ref="projectListContent" class="project-list-content" role="list">
+          <div v-for="project in remote.projects" :key="project.id" :data-project-id="project.id" class="remote-project" :class="{ active: project.id === remote.activeProjectId }" role="listitem" @contextmenu.prevent.stop="openMenu($event, project)">
+            <button class="remote-project-select" :aria-pressed="project.id === remote.activeProjectId" @click="selectRemoteProject(project.id)">
+              <UiIcon name="terminal" :size="16" class="remote-project-icon" />
+              <span class="remote-project-title">
+                <span class="remote-project-name">{{ project.name }}</span>
+                <small class="remote-project-meta">{{ t('remote.terminalCount', { count: remote.terminalCounts.get(project.id) ?? project.terminalCount ?? 0 }) }}</small>
+              </span>
+            </button>
+            <button class="remote-project-menu" type="button" :disabled="busy" :title="t('remote.projectActions')" :aria-label="t('remote.projectActions')" aria-haspopup="menu" @click.stop="openMenu($event, project)"><UiIcon name="ellipsis" :size="15" /></button>
+          </div>
+        </div>
       </div>
     </div>
     <ProjectContextMenu trigger="manual" placement="bottom-start" :show="!!contextMenu" :x="contextMenu?.x ?? 0" :y="contextMenu?.y ?? 0" :options="menuOptions" @select="onMenuSelect" @clickoutside="contextMenu = null" />

@@ -84,6 +84,10 @@ test('draft recovery remains available before workspace readiness while mutation
     const events = [], actions = []
     const context = vm.createContext({
       busy: { value: busy }, ready: { value: ready },
+      environment: { value: { windowsTerminal: true } },
+      props: { project: { id: 'project', workspaceId: 'workspace' } },
+      perform: action => action(),
+      terminalApi: { openWindowsTerminal: (id, workspace) => actions.push([id, workspace]) },
       activeTab: { value: {} }, focused: { value: 'pane' },
       shells: { value: [{ shellType: 'powershell', available: true }] },
       presets: { value: [{ preset: 'codex', available: true }] },
@@ -96,11 +100,14 @@ test('draft recovery remains available before workspace readiness while mutation
     vm.runInContext("onAddSelect('recover-drafts')", context)
     assert.deepEqual(events, [['recoverDrafts']])
     assert.equal(vm.runInContext("!!addMenu.value.find((option) => option.key === 'recover-drafts').disabled", context), false)
-    for (const key of ['powershell', 'codex', 'open-file', 'open-file-horizontal', 'open-file-vertical']) {
+    for (const key of ['powershell', 'codex', 'windows-terminal', 'open-file', 'open-file-horizontal', 'open-file-vertical']) {
       assert.equal(vm.runInContext(`!!addMenu.value.flatMap((option) => option.children ?? [option]).find((option) => option.key === '${key}').disabled`, context), busy || !ready)
       vm.runInContext(`onAddSelect('${key}')`, context)
     }
-    assert.equal(actions.length, busy || !ready ? 0 : 5)
+    assert.equal(actions.length, busy || !ready ? 0 : 6)
+    if (!busy && ready) assert.deepEqual(actions[2], ['project', 'workspace'])
+    context.environment.value.windowsTerminal = false
+    assert.equal(vm.runInContext("addMenu.value.some(item => item.key === 'windows-terminal')", context), false)
   }
 })
 

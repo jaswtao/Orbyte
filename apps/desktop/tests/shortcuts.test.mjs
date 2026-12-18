@@ -229,7 +229,7 @@ async function settingsDialogFixture(name, store, projectApi) {
 function settingsStoreFixture() {
   return {
     settings: { shortcuts: {}, theme: 'dark', workspace_border_color: null, workspace_border_intensity: 100, font_family: 'monospace', font_size: 14, scrollback: 5000,
-      default_shell: 'powershell', shell_integration: true, confirm_close_terminal: true, notify_command_seconds: 30, default_directory: null },
+      default_shell: 'powershell', shell_integration: true, codex_inline: false, confirm_close_terminal: true, notify_command_seconds: 30, default_directory: null },
     busy: false, error: '',
     async run(action) {
       if (this.busy) return false
@@ -273,16 +273,23 @@ test('关闭确认设置保存后生效，取消编辑并重新打开恢复已�
   })
   await main.show()
   assert.equal(main.evaluate('draft.confirm_close_terminal'), true)
+  assert.equal(main.evaluate('draft.codex_inline'), false)
   main.evaluate('draft.confirm_close_terminal = false')
+  main.evaluate('draft.codex_inline = true')
   await main.show(false)
   assert.equal(store.settings.confirm_close_terminal, true)
+  assert.equal(store.settings.codex_inline, false)
   await main.show()
   assert.equal(main.evaluate('draft.confirm_close_terminal'), true)
+  assert.equal(main.evaluate('draft.codex_inline'), false)
   main.evaluate('draft.confirm_close_terminal = false')
+  main.evaluate('draft.codex_inline = true')
   await main.evaluate('save()')
   assert.equal(store.settings.confirm_close_terminal, false)
+  assert.equal(store.settings.codex_inline, true)
   await main.show()
   assert.equal(main.evaluate('draft.confirm_close_terminal'), false)
+  assert.equal(main.evaluate('draft.codex_inline'), true)
 })
 
 test('取消快捷键修改不写入配置，重新打开从已保存配置创建独立草稿', async () => {
@@ -739,7 +746,7 @@ test('File shortcuts pass the search scope to the picker and prevent default inp
   let selectedMode
   const context = vm.createContext({ matchShortcut,
     props: { active: true, shortcutsBlocked: false, settings: { shortcuts: {} } },
-    tabMenu: { value: null }, confirmation: { value: null }, rename: { value: null }, quickOpen: { value: false },
+    tabMenu: { value: null }, confirmation: { value: null }, rename: { value: null }, quickOpen: { value: false }, diagnostics: { value: null },
     chooseFile(direction, withIgnored) { opened++; selectedMode = withIgnored; context.quickOpen.value = true },
   })
   vm.runInContext(workspaceJs, context)
@@ -798,7 +805,7 @@ test('Ctrl+F4 关闭激活的整个分屏页签，保留关闭确认并阻断长
     perform: (action) => action(), closeIds: (ids, selected) => calls.push({ ids: [...ids], tab: selected }),
     t,
   }
-  for (const name of ['tabMenu', 'confirmation', 'rename', 'quickOpen']) context[name] = { value: null }
+  for (const name of ['tabMenu', 'confirmation', 'rename', 'quickOpen', 'diagnostics']) context[name] = { value: null }
   vm.createContext(context)
   const closeFunctions = workspaceAst.statements.filter((node) => ts.isFunctionDeclaration(node) && ['closeTab', 'confirmIfRunning'].includes(node.name?.text))
   vm.runInContext(ts.transpileModule(closeFunctions.map((node) => node.getText(workspaceAst)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context)
@@ -864,7 +871,7 @@ function workspaceFocusFixture(t) {
     ready: ref(true), focused: ref('editor'),
     activeTab: ref({ id: 'active', root: { type: 'split', direction: 'horizontal', ratio: 0.5, children: [terminal, editor] } }),
   }
-  for (const name of ['confirmation', 'rename', 'quickOpen', 'tabMenu']) context[name] = ref(null)
+  for (const name of ['confirmation', 'rename', 'quickOpen', 'tabMenu', 'diagnostics']) context[name] = ref(null)
   vm.createContext(context)
   vm.runInContext(focusJs, context)
   return { context, calls, async flush() { await nextTick(); await nextTick() } }
@@ -905,7 +912,7 @@ test('无激活 Tab 时不聚焦', async (t) => {
   assert.deepEqual(calls, [])
 })
 
-for (const blocked of ['shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'editorDialog']) {
+for (const blocked of ['shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'diagnostics', 'editorDialog']) {
   test(`项目激活时保留弹窗焦点：${blocked}`, async (t) => {
     const { context, calls, flush } = workspaceFocusFixture(t)
     if (blocked === 'shortcutsBlocked') context.props.shortcutsBlocked = true
@@ -994,7 +1001,7 @@ test('首次加载就绪时优先终端，等待期间窗口失焦则不聚焦',
   }
 })
 
-for (const blocked of ['shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'editorDialog', 'inactive', 'disposed', 'unready', 'blurred']) {
+for (const blocked of ['shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'diagnostics', 'editorDialog', 'inactive', 'disposed', 'unready', 'blurred']) {
   test(`窗口激活聚焦终端时检查保护条件：${blocked}`, async (t) => {
     const { context, calls, flush } = workspaceFocusFixture(t)
     context.props.active = true
@@ -1058,7 +1065,7 @@ test('工作区新绑定只执行一次，保留数字 Tab 定位并阻断后台
   const context = { matchShortcut, props: { active: true, shortcutsBlocked: false, settings: { shortcuts: { newTerminal: [key('KeyQ', { ctrlKey: true })] } } },
     layout: { value: { tabs: [{ id: 'first' }, { id: 'second' }], activeTabId: 'first' } },
     focused: { value: 'pane' }, create: (direction) => calls.push(direction ?? 'new'), cycleTab: (delta) => calls.push(delta), selectTab: (id) => calls.push(id) }
-  for (const name of ['tabMenu', 'confirmation', 'rename', 'quickOpen']) context[name] = { value: null }
+  for (const name of ['tabMenu', 'confirmation', 'rename', 'quickOpen', 'diagnostics']) context[name] = { value: null }
   vm.createContext(context)
   vm.runInContext(workspaceJs, context)
   const press = (code, modifiers = {}) => context.keydown({ ...key(code, modifiers), preventDefault() {}, stopPropagation() {} })
@@ -1240,9 +1247,9 @@ test('App rename ignores blocked, repeated, composing, missing and hidden target
 
 const renameActiveJs = compileFunctions(workspaceSource, ['renameActiveTab'])
 test('Workspace rename uses the active tab and guards lifecycle, dialogs and editor operations', () => {
-  for (const blocked of [null, 'disposed', 'inactive', 'unready', 'busy', 'shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'editorDialog', 'empty']) {
+  for (const blocked of [null, 'disposed', 'inactive', 'unready', 'busy', 'shortcutsBlocked', 'confirmation', 'rename', 'quickOpen', 'tabMenu', 'diagnostics', 'editorDialog', 'empty']) {
     const context = vm.createContext({ disposed: false, props: { active: true, shortcutsBlocked: false, editors: { entries: new Map() } },
-      ready: ref(true), busy: ref(false), activeTab: ref({ id: 'tab', title: 'Title' }), confirmation: ref(null), rename: ref(null), quickOpen: ref(false), tabMenu: ref(null) })
+      ready: ref(true), busy: ref(false), activeTab: ref({ id: 'tab', title: 'Title' }), confirmation: ref(null), rename: ref(null), quickOpen: ref(false), tabMenu: ref(null), diagnostics: ref(null) })
     if (blocked === 'disposed') context.disposed = true
     else if (blocked === 'inactive') context.props.active = false
     else if (blocked === 'unready') context.ready.value = false

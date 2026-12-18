@@ -330,10 +330,68 @@ button:focus-visible, select:focus-visible {
   margin-left: 4px;
 }
 
+.project-list-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
 .project-list {
   overflow: auto;
   flex: 1;
   min-height: 0;
+}
+
+.pinned-project-dock {
+  background: var(--surface);
+  padding-left: 4px;
+  z-index: 2;
+}
+
+.pinned-project-dock.is-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 10px -4px rgb(0 0 0 / 0.28);
+}
+
+.pinned-project-dock.is-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 10px -4px rgb(0 0 0 / 0.28);
+}
+
+.workbench.light .pinned-project-dock.is-top {
+  box-shadow: 0 4px 10px -4px rgb(0 0 0 / 0.12);
+}
+
+.workbench.light .pinned-project-dock.is-bottom {
+  box-shadow: 0 -4px 10px -4px rgb(0 0 0 / 0.12);
+}
+
+.pinned-project-dock.is-detached {
+  position: relative;
+  flex-shrink: 0;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pinned-project-dock .project-row {
+  margin: 0;
+}
+
+.pinned-project-dock .project-select {
+  cursor: pointer;
 }
 
 .group {

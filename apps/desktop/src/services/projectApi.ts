@@ -27,6 +27,7 @@ export interface Settings {
   show_workspace_header: boolean
   show_hidden_projects: boolean
   shell_integration: boolean
+  codex_inline: boolean
   confirm_close_terminal: boolean
   notify_command_seconds: number
   theme: 'dark' | 'light' | 'system'

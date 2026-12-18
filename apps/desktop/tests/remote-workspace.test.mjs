@@ -7,17 +7,24 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { computed, nextTick, watch, markRaw, shallowReactive, reactive, ref, effectScope } from 'vue'
 
-test('remote project context menu renames and confirms deletion of the clicked project', async () => {
+const { listScrollbarWidth, resolvePinnedEdge } = await loadService('sidebar/pinnedActive')
+
+test('remote project context menu renames and confirms deletion of the clicked project', async (t) => {
   const source = await readFile(new URL('../src/components/remote/RemoteSidebar.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0].replace(/^import .*$/gm, '')
   const projects = [{ id: 'one', name: 'First' }, { id: 'two', name: 'Second' }]
-  const saved = [], deleted = [], selected = [], errors = []
+  const saved = [], deleted = [], selected = [], errors = [], cleanup = []
   const remote = {
     projects, activeProjectId: 'one', reload: async () => {},
     selectProject: (id) => selected.push(id),
   }
   const context = vm.createContext({
-    computed, ref, onMounted() {}, defineExpose() {}, useRemote: () => remote,
+    computed, nextTick, ref, onMounted() {}, defineExpose() {}, useRemote: () => remote,
+    watch: (...args) => { const stop = watch(...args); cleanup.push(stop); return stop },
+    onBeforeUnmount: (fn) => cleanup.push(fn),
+    listScrollbarWidth, resolvePinnedEdge,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
     defineEmits: () => (_event, message) => errors.push(message), t: (key) => key,
     copyName: (name) => Array.from(`${name} copy`).slice(0, 100).join(''),
     remoteApi: {
@@ -25,6 +32,7 @@ test('remote project context menu renames and confirms deletion of the clicked p
       deleteProject: async (id) => deleted.push(id),
     },
   })
+  t.after(() => cleanup.forEach((fn) => fn()))
   vm.runInContext(ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context)
   const run = (code) => vm.runInContext(code, context)
   run('openMenu({ clientX: 120, clientY: 240 }, remote.projects[1])')
@@ -428,6 +436,56 @@ test('remote sidebar reveals the requested project without moving keyboard focus
   projectList.value = undefined
   context.revealProject('two')
   assert.equal(scrolled.length, 1)
+})
+
+test('remote sidebar pins active project at viewport edges and scrolls back on locate', async (t) => {
+  const source = await readFile(new URL('../src/components/remote/RemoteSidebar.vue', import.meta.url), 'utf8')
+  const script = source.split('<script setup lang="ts">')[1].split('</script>')[0].replace(/^import .*$/gm, '')
+  const cleanup = []
+  const remote = reactive({
+    projects: [{ id: 'one', name: 'First' }, { id: 'two', name: 'Second' }],
+    activeProjectId: 'two',
+    terminalCounts: new Map(),
+    reload: async () => {},
+    selectProject(id) { remote.activeProjectId = id },
+  })
+  const rows = [
+    { dataset: { projectId: 'one' }, top: 120, height: 48 },
+    { dataset: { projectId: 'two' }, top: 340, height: 48 },
+  ].map((row) => ({
+    ...row,
+    getClientRects: () => [1],
+    getBoundingClientRect() { const top = this.top - list.scrollTop; return { top, bottom: top + this.height, height: this.height } },
+    scrollIntoView() { list.scrollTop = Math.max(0, this.top + this.height - 300) },
+  }))
+  const list = {
+    scrollTop: 0, scrollLeft: 0, clientTop: 0, clientHeight: 200, offsetWidth: 266, clientWidth: 260,
+    getBoundingClientRect: () => ({ top: 100 }),
+    querySelectorAll: () => rows,
+  }
+  const context = vm.createContext({
+    computed, nextTick, ref, onMounted() {}, defineExpose() {}, useRemote: () => remote,
+    watch: (...args) => { const stop = watch(...args); cleanup.push(stop); return stop },
+    onBeforeUnmount: (fn) => cleanup.push(fn),
+    listScrollbarWidth, resolvePinnedEdge,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
+    defineEmits: () => () => {}, t: (key) => key, copyName: (name) => name,
+    remoteApi: {}, list,
+  })
+  t.after(() => cleanup.forEach((fn) => fn()))
+  vm.runInContext(ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context)
+  const run = (code) => vm.runInContext(code, context)
+  run('projectList.value = list')
+  await nextTick()
+  assert.equal(run('pinnedEdge.value'), 'bottom')
+  assert.equal(run('pinnedOverlayStyle.value?.right'), '6px')
+  run('locateActiveProject()')
+  assert.equal(list.scrollTop, 88)
+  assert.equal(run('pinnedEdge.value'), null)
+  list.scrollTop = 300
+  run('updatePinnedEdge()')
+  assert.equal(run('pinnedEdge.value'), 'top')
 })
 
 

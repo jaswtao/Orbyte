@@ -14,7 +14,7 @@ import type { EditorRegistry } from '../../services/editor/registry'
 import EditorPane from '../editor/EditorPane.vue'
 
 const props = defineProps<{ node: LayoutNode; path: number[]; registry: TerminalRegistry; editors: EditorRegistry; configs: Map<string, TerminalConfig>; focused: string | null; visible: boolean }>()
-const emit = defineEmits<{ focus: [id: string]; close: [id: string]; restart: [id: string]; stop: [id: string]; export: [id: string]; ratio: [path: number[], value: number] }>()
+const emit = defineEmits<{ focus: [id: string]; close: [id: string]; restart: [id: string]; stop: [id: string]; export: [id: string]; diagnostics: [id: string]; ratio: [path: number[], value: number] }>()
 const root = ref<HTMLElement>()
 const mount = ref<HTMLElement>()
 const moreMenuOpen = ref(false)
@@ -31,9 +31,15 @@ const statusText = computed(() => {
   }
 })
 const directoryLabel = computed(() => (entry.value?.shell.integrated && entry.value.shell.cwd) || config.value?.cwd || t('pane.projectRoot'))
-const moreMenuOptions = computed(() => [{ key: 'stop', label: t('pane.stop') }])
+const moreMenuOptions = computed(() => [
+  { key: 'diagnostics', label: t('pane.diagnostics') },
+  { key: 'stop', label: t('pane.stop') },
+])
 function selectMoreAction(key: string) {
   moreMenuOpen.value = false
+  if (key === 'diagnostics' && props.node.type === 'terminal' && entry.value) {
+    emit('diagnostics', props.node.terminalConfigId)
+  }
   if (key === 'stop' && props.node.type === 'terminal' && entry.value?.status.state === 'running') {
     emit('stop', props.node.terminalConfigId)
   }
@@ -72,11 +78,11 @@ onBeforeUnmount(() => cleanupDrag?.())
 <template>
   <div v-if="node.type === 'split'" ref="root" class="split-pane" :class="node.direction">
     <div class="split-child" :style="{ flex: `${node.ratio} 1 0%` }">
-      <LayoutPane :node="node.children[0]" :path="[...path, 0]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="visible" @focus="emit('focus', $event)" @close="emit('close', $event)" @restart="emit('restart', $event)" @stop="emit('stop', $event)" @export="emit('export', $event)" @ratio="(p, value) => emit('ratio', p, value)" />
+      <LayoutPane :node="node.children[0]" :path="[...path, 0]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="visible" @focus="emit('focus', $event)" @close="emit('close', $event)" @restart="emit('restart', $event)" @stop="emit('stop', $event)" @export="emit('export', $event)" @diagnostics="emit('diagnostics', $event)" @ratio="(p, value) => emit('ratio', p, value)" />
     </div>
     <div class="split-handle" role="separator" :aria-orientation="node.direction === 'horizontal' ? 'vertical' : 'horizontal'" tabindex="0" @pointerdown="drag" @keydown="(e) => { if (node.type === 'split' && ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) { e.preventDefault(); emit('ratio', path, node.ratio + (['ArrowLeft', 'ArrowUp'].includes(e.key) ? -0.05 : 0.05)) } }" />
     <div class="split-child" :style="{ flex: `${1 - node.ratio} 1 0%` }">
-      <LayoutPane :node="node.children[1]" :path="[...path, 1]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="visible" @focus="emit('focus', $event)" @close="emit('close', $event)" @restart="emit('restart', $event)" @stop="emit('stop', $event)" @export="emit('export', $event)" @ratio="(p, value) => emit('ratio', p, value)" />
+      <LayoutPane :node="node.children[1]" :path="[...path, 1]" :registry="registry" :editors="editors" :configs="configs" :focused="focused" :visible="visible" @focus="emit('focus', $event)" @close="emit('close', $event)" @restart="emit('restart', $event)" @stop="emit('stop', $event)" @export="emit('export', $event)" @diagnostics="emit('diagnostics', $event)" @ratio="(p, value) => emit('ratio', p, value)" />
     </div>
   </div>
   <div v-else-if="node.type === 'terminal'" class="terminal-pane" :class="{ focused: focused === node.terminalConfigId }" @mousedown.capture="focus">

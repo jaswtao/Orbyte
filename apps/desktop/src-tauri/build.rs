@@ -32,6 +32,8 @@ const COMMANDS: &[&str] = &[
     "load_workspace_layout",
     "save_workspace_layout",
     "list_launch_presets",
+    "terminal_environment",
+    "open_windows_terminal",
     "export_terminal_output",
     "git_available",
     "git_status",

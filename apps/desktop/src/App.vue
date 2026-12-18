@@ -345,9 +345,10 @@ onBeforeUnmount(() => { disposed = true; cleanupResize?.(); unlistenClose?.(); d
             :project-id="store.active.id" :disabled="deck?.mutationBusy ?? true" :change="fileChanges.get(store.active.id) ?? null"
             @open="deck?.openFile($event)" @rename="(from, to) => deck?.renamed(from, to)" @error="reportError" />
           <RemoteSidebar v-else-if="sidebarView === 'remote'" ref="remoteSidebar" @error="reportError" />
-          <KeepAlive v-else>
-          <ProjectSidebar v-if="sidebarView !== 'files' || !store.active" ref="sidebar" :activities="activities" @worktree="openWorktree"
-            @edit-project="editProject" @duplicate-project="duplicateProject" @edit-group="editGroup" @delete-item="deleting = $event" />
+          <KeepAlive>
+            <ProjectSidebar v-if="sidebarView === 'projects' || (sidebarView === 'files' && !store.active)"
+              ref="sidebar" :activities="activities" @worktree="openWorktree"
+              @edit-project="editProject" @duplicate-project="duplicateProject" @edit-group="editGroup" @delete-item="deleting = $event" />
           </KeepAlive>
         </aside>
         <div v-show="sidebarVisible" class="sidebar-resizer" role="separator" aria-orientation="vertical" :aria-label="t('app.resizeSidebar')" :title="t('app.resizeSidebarTitle')" :aria-valuenow="sidebarWidth" :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="SIDEBAR_MAX" tabindex="0" @pointerdown="startSidebarResize" @keydown="onSidebarResizeKey" />

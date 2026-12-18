@@ -15,7 +15,9 @@ export class ContentActivity {
   private pending: PromptRegion | null = null
 
   get unread(): boolean {
-    return this.previous !== this.lastRead
+    // A TUI can clear the viewport between paints, leaving only already-read scrollback.
+    if (!this.previous || this.previous === this.lastRead) return false
+    return !(this.lastRead[this.previous.length] === '\n' && this.lastRead.startsWith(this.previous))
   }
 
   markRead(): void {
@@ -110,6 +112,8 @@ export class ContentActivity {
   *scan(buffer: Pick<IBuffer, 'length' | 'getLine' | 'type'>): Generator<void, boolean> {
     const lines: string[] = []
     let afterCodexHeading = false
+    let noticeStart = -1
+    let skipNoticeSeparator = false
     this.prompts = this.prompts.filter((prompt) => !prompt.marker.isDisposed)
     const prompts = new Map(this.prompts.map((prompt) => [prompt.marker.line, prompt]))
     for (let index = 0; index < buffer.length; index++) {
@@ -133,12 +137,24 @@ export class ContentActivity {
       const isCodexDirectory = afterCodexHeading && CODEX_DIRECTORY_RE.test(text)
       afterCodexHeading = CODEX_HEADING_RE.test(text)
       if (afterCodexHeading || isCodexDirectory) continue
-      if (CODEX_QUOTA_NOTICE_RE.test(text)) {
-        // Codex inserts a blank row before each notice in the conversation area.
-        if (lines.at(-1) === '') lines.pop()
-        continue
+      if (skipNoticeSeparator) {
+        skipNoticeSeparator = false
+        if (!text.trim()) continue
       }
+      if (/^\s*⚠/u.test(text)) noticeStart = lines.length
       lines.push(text)
+      if (noticeStart < 0) continue
+      // Keep hard-wrapped rows intact unless the complete notice matches.
+      if (!text.trim()) noticeStart = -1
+      else if (/breakdown\.\s*$/iu.test(text)) {
+        const notice = lines.slice(noticeStart).join(' ').replace(/\s+/gu, ' ')
+        if (CODEX_QUOTA_NOTICE_RE.test(notice)) {
+          lines.length = noticeStart
+          if (lines.at(-1) === '') lines.pop()
+          else skipNoticeSeparator = true
+        }
+        noticeStart = -1
+      }
     }
     const current = lines.slice(0, bodyEnd(lines)).join('\n')
     const changed = current !== this.previous

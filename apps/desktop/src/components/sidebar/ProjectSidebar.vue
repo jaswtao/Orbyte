@@ -1,11 +1,12 @@
 <!-- Author: jaswtao · Date: 2026-10-14 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { NButton, NInput } from 'naive-ui'
 import { projectApi, type Project, type ProjectGroup } from '../../services/projectApi'
 import { useProjects } from '../../stores/projects'
 import { buildMenuOptions } from '../../services/sidebar/menu'
 import { filterProjects, firstVisibleProject } from '../../services/sidebar/filter'
+import { listScrollbarWidth, resolvePinnedEdge, type PinnedEdge } from '../../services/sidebar/pinnedActive'
 import { dragPayload, parseDragPayload, reorderGroupIds, reorderProjectEntries } from '../../services/sidebar/reorder'
 import { useGit } from '../../stores/git'
 import type { Activity } from '../../services/workspace/activity'
@@ -19,6 +20,7 @@ const emit = defineEmits<{ worktree: [project: Project]; editProject: [project?:
 const search = ref('')
 const searchInput = ref<{ focus: () => void } | null>(null)
 const projectList = ref<HTMLElement | null>(null)
+const projectListContent = ref<HTMLElement | null>(null)
 const favoritesOnly = ref(false)
 const showHidden = computed(() => store.settings?.show_hidden_projects ?? false)
 const collapsed = reactive(new Set<string>())
@@ -107,9 +109,12 @@ function toggleCollapsed(id: string) {
   if (collapsed.has(id)) collapsed.delete(id)
   else collapsed.add(id)
 }
-function activateProject(id: string) {
+async function activateProject(id: string) {
   if (consumeDragClick()) return
-  void store.activate(id)
+  if (await store.activate(id) && store.active?.id === id) {
+    await nextTick()
+    revealProject(id)
+  }
 }
 function toggleFavorite(project: Project) {
   return store.run(() =>
@@ -191,9 +196,97 @@ async function drop(event: DragEvent, group: string, before?: string) {
   }
 }
 const revealedProjectId = ref<string | null>(null)
+const pinnedEdge = ref<PinnedEdge>(null)
+const pinnedScrollbarWidth = ref(0)
+const showPinnedProject = computed(() => !!store.active && !!pinnedEdge.value && (pinnedEdge.value === 'detached' || !dragging.value))
+const pinnedOverlayStyle = computed(() =>
+  pinnedEdge.value && pinnedEdge.value !== 'detached' && pinnedScrollbarWidth.value > 0
+    ? { right: `${pinnedScrollbarWidth.value}px` }
+    : undefined,
+)
 let revealObserver: ResizeObserver | undefined
 let revealFrame: number | undefined
 let revealScrollTop: number | undefined
+let pinnedObserver: ResizeObserver | undefined
+let pinnedFrame: number | undefined
+function findProjectRow(id: string) {
+  return Array.from(projectList.value?.querySelectorAll<HTMLElement>('.project-row') ?? []).find((element) => element.dataset.projectId === id) ?? null
+}
+function updatePinnedEdge() {
+  const list = projectList.value
+  const activeId = store.active?.id ?? null
+  if (!list || !activeId) {
+    pinnedEdge.value = null
+    pinnedScrollbarWidth.value = 0
+    return
+  }
+  const listRect = list.getBoundingClientRect()
+  const row = findProjectRow(activeId)
+  const rowRect = row && row.getClientRects().length ? row.getBoundingClientRect() : null
+  pinnedScrollbarWidth.value = listScrollbarWidth(list)
+  pinnedEdge.value = resolvePinnedEdge(
+    { top: listRect.top, clientTop: list.clientTop, clientHeight: list.clientHeight },
+    rowRect,
+    true,
+  )
+}
+function schedulePinnedEdgeUpdate() {
+  if (pinnedFrame !== undefined) return
+  pinnedFrame = requestAnimationFrame(() => {
+    pinnedFrame = undefined
+    updatePinnedEdge()
+  })
+}
+function stopPinnedObserver() {
+  pinnedObserver?.disconnect()
+  pinnedObserver = undefined
+  if (pinnedFrame !== undefined) cancelAnimationFrame(pinnedFrame)
+  pinnedFrame = undefined
+}
+function onPinnedWheel(event: WheelEvent) {
+  const list = projectList.value
+  if (!list || pinnedEdge.value === 'detached' || event.ctrlKey || event.metaKey) return
+  if (!event.deltaY && !event.deltaX) return
+  // Forward wheel events over the edge overlay so scrolling never stalls under the cursor.
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientHeight : 1
+  const nextTop = list.scrollTop + event.deltaY * scale
+  const nextLeft = (list.scrollLeft ?? 0) + event.deltaX * scale
+  if (nextTop !== list.scrollTop || nextLeft !== (list.scrollLeft ?? 0)) {
+    event.preventDefault()
+    list.scrollTop = nextTop
+    if (typeof list.scrollLeft === 'number') list.scrollLeft = nextLeft
+    if (revealObserver && list.scrollTop !== revealScrollTop) stopRevealingProject()
+    updatePinnedEdge()
+  }
+}
+async function locateActiveProject() {
+  const active = store.active
+  if (!active || store.busy) return
+  const wasDetached = pinnedEdge.value === 'detached'
+  let changed = false
+  const groupId = active.groupId ?? ''
+  if (collapsed.has(groupId)) {
+    collapsed.delete(groupId)
+    changed = true
+  }
+  if (!filteredProjects.value.some((project) => project.id === active.id)) {
+    if (search.value) {
+      search.value = ''
+      changed = true
+    }
+    if (favoritesOnly.value && !active.favorite) {
+      favoritesOnly.value = false
+      changed = true
+    }
+  }
+  if (changed) {
+    await nextTick()
+    if (wasDetached && pinnedEdge.value !== 'detached') await nextTick()
+  }
+  if (store.active?.id !== active.id) return
+  revealProject(active.id)
+  updatePinnedEdge()
+}
 function stopRevealingProject() {
   revealObserver?.disconnect()
   revealObserver = undefined
@@ -204,6 +297,7 @@ function stopRevealingProject() {
 }
 function onProjectListScroll() {
   if (revealObserver && projectList.value?.scrollTop !== revealScrollTop) stopRevealingProject()
+  updatePinnedEdge()
 }
 function scrollProjectIntoView(list: HTMLElement, row: HTMLElement) {
   const listRect = list.getBoundingClientRect()
@@ -214,11 +308,12 @@ function scrollProjectIntoView(list: HTMLElement, row: HTMLElement) {
   else if (rowRect.bottom > bottom) list.scrollTop += rowRect.bottom - bottom
   // Scroll events from our own adjustments must keep resize tracking active.
   revealScrollTop = list.scrollTop
+  updatePinnedEdge()
 }
 function revealProject(id: string) {
   stopRevealingProject()
   const list = projectList.value
-  const row = Array.from(list?.querySelectorAll<HTMLElement>('.project-row') ?? []).find((element) => element.dataset.projectId === id)
+  const row = findProjectRow(id)
   if (!list || !row || !row.getClientRects().length || !list.clientHeight) return
   revealedProjectId.value = id
   scrollProjectIntoView(list, row)
@@ -243,7 +338,34 @@ watch(() => {
   const project = filteredProjects.value.find((project) => project.id === id)
   return !!id && (store.active?.id !== id || !project || collapsed.has(project.groupId ?? ''))
 }, (invalid) => { if (invalid) stopRevealingProject() }, { flush: 'post' })
-onBeforeUnmount(stopRevealingProject)
+watch([projectList, projectListContent], ([list, content]) => {
+  stopPinnedObserver()
+  if (!list) {
+    pinnedEdge.value = null
+    pinnedScrollbarWidth.value = 0
+    return
+  }
+  const observer = new ResizeObserver(schedulePinnedEdgeUpdate)
+  pinnedObserver = observer
+  observer.observe(list)
+  if (content) observer.observe(content, { box: 'border-box' })
+  updatePinnedEdge()
+}, { flush: 'post' })
+watch(
+  () => [
+    store.active?.id ?? '',
+    filteredProjects.value.map((project) => `${project.id}:${project.groupId ?? ''}`).join(','),
+    sections.value.map((group) => group.id).join(','),
+    [...collapsed].join(','),
+  ],
+  () => { updatePinnedEdge() },
+  { flush: 'post' },
+)
+onActivated(() => { void nextTick(updatePinnedEdge) })
+onBeforeUnmount(() => {
+  stopRevealingProject()
+  stopPinnedObserver()
+})
 defineExpose({
   revealProject,
   focusSearch: () => searchInput.value?.focus(),
@@ -301,90 +423,132 @@ defineExpose({
               <UiIcon name="eye" :size="13" />{{ t('sidebar.showHiddenProjects') }}
             </button>
           </div>
-          <div ref="projectList" class="project-list" @scroll.passive="onProjectListScroll">
-            <section
-              v-for="group in sections"
-              :key="group.id"
-              class="group"
-              :class="{ 'drop-target': dropHint?.groupId === group.id && !dropHint.beforeId }"
-              @dragenter.prevent
-              @dragover.prevent="overGroup($event, group.id)"
-              @dragleave.stop="leaveDropTarget"
-              @drop.prevent.stop="drop($event, group.id)"
+          <div class="project-list-wrap">
+            <div
+              v-if="showPinnedProject && store.active"
+              class="pinned-project-dock"
+              :class="pinnedEdge === 'detached' ? 'is-detached' : pinnedEdge === 'top' ? 'is-top' : 'is-bottom'"
+              :style="pinnedOverlayStyle"
+              @wheel="onPinnedWheel"
             >
               <div
-                class="group-heading"
-                @contextmenu.prevent.stop="openMenu($event, 'group', group.id)"
-                @dragenter.prevent.stop
-                @dragover.prevent.stop="overGroup($event, group.id)"
-                @dragleave.stop="leaveDropTarget"
-                @drop.prevent.stop="drop($event, group.id)"
+                class="project-row selected pinned-project-row"
+                :data-project-id="store.active.id"
+                @contextmenu.prevent.stop="openMenu($event, 'project', store.active.id)"
               >
+                <UiIcon name="folder" :size="17" class="project-folder" />
                 <button
-                  class="group-toggle"
-                  :aria-expanded="!collapsed.has(group.id)"
-                  :draggable="!!group.id && !store.busy"
-                  @click="toggleCollapsed(group.id)"
-                  @dragstart.stop="startDrag($event, 'group', group.id)"
-                  @dragend="endDrag"
+                  class="project-select"
+                  type="button"
+                  :disabled="store.busy"
+                  :title="`${t('sidebar.locateActiveProject')} · ${store.active.path}`"
+                  :aria-label="`${store.active.name} — ${t('sidebar.locateActiveProject')}`"
+                  @click="locateActiveProject"
                 >
-                  <UiIcon name="chevron" :size="12" /><span class="group-name">{{ group.name }}</span>
-                  <small>{{ visibleProjects(group.id).length }}</small>
+                  <span class="project-title"
+                    ><span class="project-name">{{ store.active.name }} <small v-if="store.active.hidden" class="hidden-project-label">{{ t('sidebar.hiddenProject') }}</small> <i v-if="activities.get(store.active.id) && activities.get(store.active.id) !== 'unread'" class="activity-dot" :class="activities.get(store.active.id)" /></span
+                    ><small v-if="git.statuses.get(store.active.id)?.isRepo" class="project-git" :title="gitTitle(store.active.id)">{{ gitSummary(store.active.id) }}</small
+                  ></span
+                  ><small class="project-path">{{ store.active.path }}</small>
                 </button>
-              </div>
-              <div v-show="!collapsed.has(group.id)" class="group-projects">
-                <div
-                  v-for="project in visibleProjects(group.id)"
-                  :key="project.id"
-                  class="project-row"
-                  :data-project-id="project.id"
-                  @contextmenu.prevent.stop="openMenu($event, 'project', project.id)"
-                  :class="{
-                    selected: store.active?.id === project.id,
-                    dragging: dragging?.kind === 'project' && dragging.id === project.id,
-                    'drop-before': dropHint?.beforeId === project.id && !dropHint.after,
-                    'drop-after': dropHint?.beforeId === project.id && dropHint.after,
-                  }"
-                  @dragenter.prevent.stop
-                  @dragover.prevent.stop="overProject($event, group.id, project.id)"
-                  @dragleave.stop="leaveDropTarget"
-                  @drop.prevent.stop="drop($event, group.id, project.id)"
+                <NButton
+                  text
+                  class="favorite-button" :class="{ 'is-favorite': store.active.favorite }"
+                  :title="store.active.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
+                  :disabled="store.busy"
+                  :aria-label="store.active.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
+                  @click="toggleFavorite(store.active)"
+                  ><UiIcon name="star" :size="15" /></NButton
                 >
-                  <UiIcon name="folder" :size="17" class="project-folder" />
-                  <button
-                    class="project-select"
-                    :disabled="store.busy"
-                    :draggable="!store.busy"
-                    :title="project.path"
-                    @click="activateProject(project.id)"
-                    @dragstart.stop="startDrag($event, 'project', project.id)"
-                    @dragend="endDrag"
-                  >
-                    <span class="project-title"
-                      ><span class="project-name">{{ project.name }} <small v-if="project.hidden" class="hidden-project-label">{{ t('sidebar.hiddenProject') }}</small> <i v-if="activities.get(project.id) && !(store.active?.id === project.id && activities.get(project.id) === 'unread')" class="activity-dot" :class="activities.get(project.id)" /></span
-                      ><small v-if="git.statuses.get(project.id)?.isRepo" class="project-git" :title="gitTitle(project.id)">{{ gitSummary(project.id) }}</small
-                    ></span
-                    ><small class="project-path">{{ project.path }}</small>
-                  </button>
-                  <NButton
-                    text
-                    class="favorite-button" :class="{ 'is-favorite': project.favorite }"
-                    :title="project.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
-                    :disabled="store.busy"
-                    :aria-label="project.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
-                    @click="toggleFavorite(project)"
-                    ><UiIcon name="star" :size="15" /></NButton
-                  >
-                </div>
-                <p v-if="!visibleProjects(group.id).length" class="empty-group">
-                  {{
-                    search || favoritesOnly || store.projects.some((p) => (p.groupId ?? '') === group.id)
-                      ? t('sidebar.noMatch')
-                      : t('sidebar.empty')
-                  }}
-                </p>
               </div>
-            </section>
+            </div>
+            <div ref="projectList" class="project-list" @scroll.passive="onProjectListScroll">
+              <div ref="projectListContent" class="project-list-content">
+                <section
+                  v-for="group in sections"
+                  :key="group.id"
+                  class="group"
+                  :class="{ 'drop-target': dropHint?.groupId === group.id && !dropHint.beforeId }"
+                  @dragenter.prevent
+                  @dragover.prevent="overGroup($event, group.id)"
+                  @dragleave.stop="leaveDropTarget"
+                  @drop.prevent.stop="drop($event, group.id)"
+                >
+                  <div
+                    class="group-heading"
+                    @contextmenu.prevent.stop="openMenu($event, 'group', group.id)"
+                    @dragenter.prevent.stop
+                    @dragover.prevent.stop="overGroup($event, group.id)"
+                    @dragleave.stop="leaveDropTarget"
+                    @drop.prevent.stop="drop($event, group.id)"
+                  >
+                    <button
+                      class="group-toggle"
+                      :aria-expanded="!collapsed.has(group.id)"
+                      :draggable="!!group.id && !store.busy"
+                      @click="toggleCollapsed(group.id)"
+                      @dragstart.stop="startDrag($event, 'group', group.id)"
+                      @dragend="endDrag"
+                    >
+                      <UiIcon name="chevron" :size="12" /><span class="group-name">{{ group.name }}</span>
+                      <small>{{ visibleProjects(group.id).length }}</small>
+                    </button>
+                  </div>
+                  <div v-show="!collapsed.has(group.id)" class="group-projects">
+                    <div
+                      v-for="project in visibleProjects(group.id)"
+                      :key="project.id"
+                      class="project-row"
+                      :data-project-id="project.id"
+                      @contextmenu.prevent.stop="openMenu($event, 'project', project.id)"
+                      :class="{
+                        selected: store.active?.id === project.id,
+                        dragging: dragging?.kind === 'project' && dragging.id === project.id,
+                        'drop-before': dropHint?.beforeId === project.id && !dropHint.after,
+                        'drop-after': dropHint?.beforeId === project.id && dropHint.after,
+                      }"
+                      @dragenter.prevent.stop
+                      @dragover.prevent.stop="overProject($event, group.id, project.id)"
+                      @dragleave.stop="leaveDropTarget"
+                      @drop.prevent.stop="drop($event, group.id, project.id)"
+                    >
+                      <UiIcon name="folder" :size="17" class="project-folder" />
+                      <button
+                        class="project-select"
+                        :disabled="store.busy"
+                        :draggable="!store.busy"
+                        :title="project.path"
+                        @click="activateProject(project.id)"
+                        @dragstart.stop="startDrag($event, 'project', project.id)"
+                        @dragend="endDrag"
+                      >
+                        <span class="project-title"
+                          ><span class="project-name">{{ project.name }} <small v-if="project.hidden" class="hidden-project-label">{{ t('sidebar.hiddenProject') }}</small> <i v-if="activities.get(project.id) && !(store.active?.id === project.id && activities.get(project.id) === 'unread')" class="activity-dot" :class="activities.get(project.id)" /></span
+                          ><small v-if="git.statuses.get(project.id)?.isRepo" class="project-git" :title="gitTitle(project.id)">{{ gitSummary(project.id) }}</small
+                        ></span
+                        ><small class="project-path">{{ project.path }}</small>
+                      </button>
+                      <NButton
+                        text
+                        class="favorite-button" :class="{ 'is-favorite': project.favorite }"
+                        :title="project.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
+                        :disabled="store.busy"
+                        :aria-label="project.favorite ? t('sidebar.unfavorite') : t('sidebar.favorite')"
+                        @click="toggleFavorite(project)"
+                        ><UiIcon name="star" :size="15" /></NButton
+                      >
+                    </div>
+                    <p v-if="!visibleProjects(group.id).length" class="empty-group">
+                      {{
+                        search || favoritesOnly || store.projects.some((p) => (p.groupId ?? '') === group.id)
+                          ? t('sidebar.noMatch')
+                          : t('sidebar.empty')
+                      }}
+                    </p>
+                  </div>
+                </section>
+              </div>
+            </div>
           </div>
           <p v-if="store.active && git.errors.get(store.active.id)" class="sidebar-tip">{{ git.errors.get(store.active.id) }}</p>
           <details class="sidebar-help"><summary>{{ t('sidebar.help') }}</summary><p class="sidebar-tip">

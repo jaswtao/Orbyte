@@ -39,9 +39,12 @@ export class TerminalRegistry {
   async syncSessions(): Promise<void> {
     // One in-flight poll may be retried once. Do not queue more until one of them returns.
     if (this.pollsInFlight >= 2 || !this.byConfig.size) return
+    const observed = Array.from(this.byConfig.values())
+      .filter(entry => !entry.remote && entry.client.id)
+      .map(entry => ({ entry, id: entry.client.id }))
+    if (!observed.length) return
     this.pollsInFlight++
     const generation = ++this.pollGeneration
-    const observed = Array.from(this.byConfig.values(), (entry) => ({ entry, id: entry.client.id }))
     let request: ReturnType<typeof terminalApi.listTerminalSessions>
     try {
       request = terminalApi.listTerminalSessions()
@@ -55,9 +58,10 @@ export class TerminalRegistry {
       const sessions = await withTimeout(request)
       if (generation !== this.pollGeneration) return
       const current = new Set(this.byConfig.values())
+      const byId = new Map(sessions.map(session => [session.terminalId, session]))
       for (const { entry, id } of observed) {
         if (!id || entry.remote || entry.client.id !== id || !current.has(entry)) continue
-        const session = sessions.find((item) => item.terminalId === id)
+        const session = byId.get(id)
         if (session) entry.client.observeSession(session)
         else entry.client.updateStatus({ state: 'exited', exitCode: null })
       }
@@ -70,7 +74,9 @@ export class TerminalRegistry {
     if (generation !== this.pollGeneration) return
     for (const { entry, id } of observed) {
       if (!id || entry.remote || entry.client.id !== id) continue
+      // A list failure affects the entire request. Send one diagnostic only.
       entry.client.reportPollFailed()
+      return
     }
   }
 

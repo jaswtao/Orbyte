@@ -64,6 +64,7 @@ pub fn default_settings() -> BTreeMap<String, Value> {
         ("workspace_border_intensity", json!(100)),
         ("shortcuts", json!({})),
         ("shell_integration", json!(true)),
+        ("codex_inline", json!(false)),
         ("confirm_close_terminal", json!(true)),
         ("notify_command_seconds", json!(30)),
         ("font_family", json!("Cascadia Mono, Consolas, monospace")),
@@ -89,7 +90,7 @@ pub fn validate_setting(key: &str, value: &Value) -> Result<(), String> {
             v.len() == 7 && v.starts_with('#') && v.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
         }),
         "workspace_border_intensity" => value.as_u64().is_some_and(|v| v <= 100),
-        "show_workspace_header" | "show_hidden_projects" | "shell_integration" | "confirm_close_terminal" => value.is_boolean(),
+        "show_workspace_header" | "show_hidden_projects" | "shell_integration" | "codex_inline" | "confirm_close_terminal" => value.is_boolean(),
         "notify_command_seconds" => value.as_u64().is_some_and(|v| v <= 3600),
         "font_family" => value
             .as_str()
@@ -136,6 +137,9 @@ mod tests {
 
     #[test]
     fn validates_shell_and_notification_settings() {
+        assert_eq!(default_settings()["codex_inline"], json!(false));
+        assert!(validate_setting("codex_inline", &json!(true)).is_ok());
+        assert!(validate_setting("codex_inline", &json!("true")).is_err());
         assert_eq!(default_settings()["shell_integration"], json!(true));
         for value in [json!(0), json!(30), json!(3600)] { validate_setting("notify_command_seconds", &value).unwrap(); }
         for value in [json!(-1), json!(3601), json!("30"), Value::Null] { assert!(validate_setting("notify_command_seconds", &value).is_err()); }

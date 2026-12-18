@@ -68,6 +68,8 @@
     "allow-resize-terminal",
     "allow-stop-terminal",
     "allow-list-launch-presets",
+    "allow-terminal-environment",
+    "allow-open-windows-terminal",
     "allow-export-terminal-output",
     "allow-open-terminal-link",
     "notification:allow-notify",

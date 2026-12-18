@@ -42,6 +42,7 @@ tauri.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4"
+windows-version = "0.1.7"
 image = { version = "0.25", default-features = false, features = ["bmp"] }
 
 [dev-dependencies]
